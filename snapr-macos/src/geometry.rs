@@ -19,7 +19,6 @@ pub fn global_to_display_local(global: Rect, display_frame: Rect) -> Rect {
 }
 
 /// Inverse of [`global_to_display_local`].
-#[allow(dead_code)] // used by Task 8 to place the editor window
 pub fn display_local_to_global(local: Rect, display_frame: Rect) -> Rect {
     Rect {
         x: local.x + display_frame.x,

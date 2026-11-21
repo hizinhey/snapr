@@ -46,6 +46,8 @@ pub struct EditorController {
     preview: Option<Shape>,
     selected: Option<u64>,
     text: Option<PendingText>,
+    /// IME marked (uncommitted) text, shown after the pending text but never committed.
+    composition: String,
 }
 
 fn dist(a: Point, b: Point) -> f32 {
@@ -74,6 +76,7 @@ impl EditorController {
             preview: None,
             selected: None,
             text: None,
+            composition: String::new(),
         }
     }
 
@@ -90,6 +93,34 @@ impl EditorController {
 
     pub fn set_stroke(&mut self, stroke: f32) {
         self.stroke = stroke;
+    }
+
+    pub fn tool(&self) -> Tool {
+        self.tool
+    }
+
+    pub fn color(&self) -> Rgba {
+        self.color
+    }
+
+    pub fn stroke(&self) -> f32 {
+        self.stroke
+    }
+
+    /// True while a Text shape is pending (placed but not yet committed).
+    pub fn is_editing_text(&self) -> bool {
+        self.text.is_some()
+    }
+
+    /// Sets the IME composition (marked text) shown after the pending text. Ignored when
+    /// no text is pending; `""` clears it. Composition is never committed by itself.
+    pub fn set_composition(&mut self, s: &str) {
+        if self.text.is_none() {
+            return;
+        }
+        self.composition.clear();
+        self.composition.push_str(s);
+        self.refresh_text_preview();
     }
 
     pub fn document(&self) -> &Document {
@@ -203,6 +234,7 @@ impl EditorController {
     }
 
     pub fn text_input(&mut self, s: &str) {
+        self.composition.clear();
         if let Some(t) = &mut self.text {
             t.text.push_str(s);
             self.refresh_text_preview();
@@ -211,6 +243,7 @@ impl EditorController {
 
     pub fn commit_text(&mut self) {
         self.preview = None;
+        self.composition.clear();
         let Some(t) = self.text.take() else {
             return;
         };
@@ -229,7 +262,11 @@ impl EditorController {
     fn refresh_text_preview(&mut self) {
         self.preview = self.text.as_ref().map(|t| Shape {
             id: 0,
-            kind: ShapeKind::Text { origin: t.origin, text: t.text.clone(), size: self.text_size() },
+            kind: ShapeKind::Text {
+                origin: t.origin,
+                text: format!("{}{}", t.text, self.composition),
+                size: self.text_size(),
+            },
             color: self.color,
             stroke: self.stroke,
         });
@@ -503,5 +540,110 @@ mod tests {
         drag(&mut c, p(30.0, 30.0), p(60.0, 60.0), NO);
         let ids: Vec<u64> = c.document().shapes.iter().map(|s| s.id).collect();
         assert!(ids[0] < ids[1]);
+    }
+
+    #[test]
+    fn getters_report_tool_color_stroke() {
+        let mut c = ctl();
+        assert_eq!(c.tool(), Tool::Select);
+        assert_eq!(c.color(), Rgba(255, 59, 48, 255));
+        assert_eq!(c.stroke(), 3.0);
+        c.set_tool(Tool::Pen);
+        c.set_color(Rgba(0, 122, 255, 255));
+        c.set_stroke(8.0);
+        assert_eq!(c.tool(), Tool::Pen);
+        assert_eq!(c.color(), Rgba(0, 122, 255, 255));
+        assert_eq!(c.stroke(), 8.0);
+    }
+
+    #[test]
+    fn is_editing_text_tracks_pending_text() {
+        let mut c = ctl();
+        assert!(!c.is_editing_text());
+        c.set_tool(Tool::Text);
+        assert!(!c.is_editing_text());
+        c.pointer_down(p(10.0, 10.0), NO);
+        assert!(c.is_editing_text());
+        c.commit_text();
+        assert!(!c.is_editing_text());
+        c.pointer_down(p(10.0, 10.0), NO);
+        c.set_tool(Tool::Rect); // switching tools commits
+        assert!(!c.is_editing_text());
+    }
+
+    fn preview_text(c: &EditorController) -> Option<String> {
+        match &c.preview_shape()?.kind {
+            ShapeKind::Text { text, .. } => Some(text.clone()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn composition_shown_in_preview_after_pending_text() {
+        let mut c = ctl();
+        c.set_tool(Tool::Text);
+        c.pointer_down(p(10.0, 10.0), NO);
+        c.text_input("Ti");
+        c.set_composition("ế");
+        assert_eq!(preview_text(&c).as_deref(), Some("Tiế"));
+        c.set_composition("ến");
+        assert_eq!(preview_text(&c).as_deref(), Some("Tiến"));
+    }
+
+    #[test]
+    fn text_input_replaces_composition() {
+        let mut c = ctl();
+        c.set_tool(Tool::Text);
+        c.pointer_down(p(10.0, 10.0), NO);
+        c.set_composition("tieesng");
+        c.text_input("tiếng");
+        assert_eq!(preview_text(&c).as_deref(), Some("tiếng"));
+        c.commit_text();
+        match &c.document().shapes[0].kind {
+            ShapeKind::Text { text, .. } => assert_eq!(text, "tiếng"),
+            k => panic!("unexpected {k:?}"),
+        }
+    }
+
+    #[test]
+    fn empty_composition_clears_it() {
+        let mut c = ctl();
+        c.set_tool(Tool::Text);
+        c.pointer_down(p(10.0, 10.0), NO);
+        c.text_input("a");
+        c.set_composition("b");
+        c.set_composition("");
+        assert_eq!(preview_text(&c).as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn composition_is_never_committed() {
+        let mut c = ctl();
+        c.set_tool(Tool::Text);
+        c.pointer_down(p(10.0, 10.0), NO);
+        c.text_input("ok");
+        c.set_composition("xyz");
+        c.commit_text();
+        match &c.document().shapes[0].kind {
+            ShapeKind::Text { text, .. } => assert_eq!(text, "ok"),
+            k => panic!("unexpected {k:?}"),
+        }
+        // Composition alone never becomes a shape, and does not leak into the next text.
+        c.pointer_down(p(50.0, 50.0), NO);
+        assert_eq!(preview_text(&c).as_deref(), Some(""));
+        c.set_composition("zz");
+        c.commit_text();
+        assert_eq!(c.document().shapes.len(), 1);
+        assert!(c.preview_shape().is_none());
+    }
+
+    #[test]
+    fn composition_ignored_without_pending_text() {
+        let mut c = ctl();
+        c.set_tool(Tool::Text);
+        c.set_composition("abc");
+        assert!(c.preview_shape().is_none());
+        c.pointer_down(p(10.0, 10.0), NO);
+        assert_eq!(preview_text(&c).as_deref(), Some(""));
     }
 }

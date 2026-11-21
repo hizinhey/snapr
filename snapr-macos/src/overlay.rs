@@ -15,23 +15,21 @@ use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::AnyObject;
 use objc2::{
-    define_class, msg_send, AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly,
+    define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly,
 };
 use objc2_app_kit::{
-    NSApplication, NSBackingStoreType, NSBezierPath, NSColor, NSCompositingOperation, NSCursor,
+    NSApplication, NSBackingStoreType, NSBezierPath, NSColor, NSCursor,
     NSEvent, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext,
     NSImage, NSResponder, NSScreen, NSStatusWindowLevel, NSStringDrawing, NSView, NSWindow,
     NSWindowCollectionBehavior, NSWindowStyleMask,
 };
-use objc2_core_foundation::{CFData, CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{
-    kCGColorSpaceSRGB, CGBitmapInfo, CGColorRenderingIntent, CGColorSpace, CGDataProvider, CGImage,
-    CGImageAlphaInfo, CGImageByteOrderInfo,
-};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSDictionary, NSObject, NSString};
 use snapr_core::{Image, Point, Rect};
 
 use crate::capture::DisplayInfo;
+use crate::cgimage::{draw_image, image_to_nsimage};
+use crate::mainq;
 use crate::geometry::{global_to_display_local, label_origin, selection_label, snap_to_pixels};
 
 /// Safety net: cancel the overlay after this long without mouse or keyboard input.
@@ -51,8 +49,6 @@ pub type OnDone = Box<dyn FnOnce(Option<Rect>)>;
 thread_local! {
     /// The live overlay view, tagged with its generation, for the idle timer.
     static ACTIVE: RefCell<Option<(u64, Weak<OverlayView>)>> = const { RefCell::new(None) };
-    /// Results waiting to be delivered on the next main-queue turn.
-    static PENDING: RefCell<Vec<(OnDone, Option<Rect>)>> = const { RefCell::new(Vec::new()) };
     static NEXT_GENERATION: Cell<u64> = const { Cell::new(1) };
 }
 
@@ -276,8 +272,7 @@ impl OverlayView {
         if let Some(window) = self.window() {
             window.orderOut(None);
         }
-        PENDING.with(|p| p.borrow_mut().push((cb, result)));
-        DispatchQueue::main().exec_async(deliver_pending);
+        mainq::defer(move || cb(result));
     }
 
     /// Drops the callback without calling it (the App closed the overlay itself).
@@ -347,20 +342,6 @@ fn inset(r: CGRect, d: f64) -> CGRect {
     )
 }
 
-fn draw_image(image: &NSImage, dst: CGRect) {
-    // SAFETY: valid image; a zero source rect means "the whole image"; no hints.
-    unsafe {
-        image.drawInRect_fromRect_operation_fraction_respectFlipped_hints(
-            dst,
-            CGRect::ZERO,
-            NSCompositingOperation::SourceOver,
-            1.0,
-            true,
-            None,
-        )
-    };
-}
-
 fn draw_label(text: &str, cursor: Point, display: (f32, f32)) {
     let font = NSFont::systemFontOfSize(LABEL_FONT_SIZE);
     let color = NSColor::whiteColor();
@@ -382,41 +363,6 @@ fn draw_label(text: &str, cursor: Point, display: (f32, f32)) {
     let at = CGPoint::new(bg.origin.x + LABEL_PAD_X, bg.origin.y + LABEL_PAD_Y);
     // SAFETY: as above.
     unsafe { text.drawAtPoint_withAttributes(at, Some(&attrs)) };
-}
-
-/// Wraps the frozen RGBA (straight alpha) capture in an `NSImage` of `size` points.
-fn frozen_to_nsimage(frozen: &Image, size: CGSize) -> Result<Retained<NSImage>, String> {
-    let (w, h) = (frozen.width as usize, frozen.height as usize);
-    if w == 0 || h == 0 || frozen.rgba.len() != w * h * 4 {
-        return Err("frozen image has an invalid size".into());
-    }
-    // CFData copies the pixels; the copy is owned by the CGImage and freed with it.
-    let data = CFData::from_bytes(&frozen.rgba);
-    let provider = CGDataProvider::with_cf_data(Some(&data))
-        .ok_or_else(|| "could not wrap the frozen image".to_string())?;
-    // SAFETY: an immutable CoreGraphics constant.
-    let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))
-        .or_else(CGColorSpace::new_device_rgb)
-        .ok_or_else(|| "could not create a color space".to_string())?;
-    let info = CGBitmapInfo(CGImageAlphaInfo::Last.0 | CGImageByteOrderInfo::Order32Big.0);
-    // SAFETY: the provider holds exactly w*h*4 bytes laid out as described; no decode array.
-    let cg = unsafe {
-        CGImage::new(
-            w,
-            h,
-            8,
-            32,
-            w * 4,
-            Some(&space),
-            info,
-            Some(&provider),
-            std::ptr::null(),
-            false,
-            CGColorRenderingIntent::RenderingIntentDefault,
-        )
-    }
-    .ok_or_else(|| "could not create the frozen image".to_string())?;
-    Ok(NSImage::initWithCGImage_size(NSImage::alloc(), &cg, size))
 }
 
 /// The mouse position in display-local points (AppKit global → top-left origin).
@@ -442,14 +388,6 @@ fn clear_active(generation: u64) {
             *a = None;
         }
     });
-}
-
-/// Runs queued result callbacks (on the main queue, outside any AppKit event handler).
-fn deliver_pending() {
-    let pending = PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
-    for (cb, result) in pending {
-        cb(result);
-    }
 }
 
 fn schedule_idle_check(generation: u64, after: Duration) {
@@ -501,7 +439,7 @@ impl Overlay {
         let mtm = MainThreadMarker::new()
             .ok_or_else(|| "overlay must run on the main thread".to_string())?;
         let size = CGSize::new(info.frame.w.into(), info.frame.h.into());
-        let image = frozen_to_nsimage(frozen, size)?;
+        let image = image_to_nsimage(frozen, size)?;
         let frame = CGRect::new(CGPoint::new(info.frame.x.into(), info.frame.y.into()), size);
 
         let generation = NEXT_GENERATION.with(|g| {

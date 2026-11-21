@@ -1,12 +1,17 @@
 mod capture;
+mod cgimage;
+mod editor;
 mod geometry;
 mod hotkey;
 mod ipc;
+mod keymap;
+mod mainq;
 mod menubar;
 mod notify;
 mod overlay;
 mod permission;
 mod platform;
+mod toolbar;
 
 use std::cell::RefCell;
 use std::path::PathBuf;

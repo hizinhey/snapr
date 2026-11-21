@@ -1,4 +1,4 @@
-//! `Platform` implementation for macOS. Editor/clipboard/dialogs are still stubs.
+//! `Platform` implementation for macOS. Clipboard/dialogs are still stubs.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -6,16 +6,19 @@ use std::path::PathBuf;
 use dispatch2::DispatchQueue;
 use objc2::MainThreadMarker;
 use objc2_app_kit::NSApplication;
-use snapr_core::platform::{Platform, PlatformError};
+use snapr_core::app::App;
+use snapr_core::platform::{EditorAction, Platform, PlatformError};
 use snapr_core::{Hotkey, Image, Rect};
 
 use crate::capture::{self, DisplayInfo};
+use crate::editor::EditorWindow;
 use crate::overlay::Overlay;
 
 pub struct MacPlatform {
     /// The display of the last capture, used to place the overlay (and later the editor).
     display: RefCell<Option<DisplayInfo>>,
     overlay: RefCell<Option<Overlay>>,
+    editor: RefCell<Option<EditorWindow>>,
 }
 
 impl MacPlatform {
@@ -23,27 +26,41 @@ impl MacPlatform {
         MacPlatform {
             display: RefCell::new(None),
             overlay: RefCell::new(None),
+            editor: RefCell::new(None),
         }
     }
 }
 
-/// Hands a selection result to `App::on_selection`. Always called from a fresh main-queue
-/// turn (never from inside an `App` method). If the `App` cell is unexpectedly busy, retry
-/// once on the next main-queue turn, then give up with a log line.
-fn deliver_selection(region: Option<Rect>, retry: bool) {
-    if crate::try_with_app(|app| app.on_selection(region)) {
+/// Runs `f` on the `App`. Always called from a fresh main-queue turn (never from inside an
+/// `App` method). If the `App` cell is unexpectedly busy, retry once on the next main-queue
+/// turn, then give up with a log line naming `what`.
+fn deliver<F>(f: F, what: &'static str, retry: bool)
+where
+    F: Fn(&mut App<MacPlatform>) + Send + 'static,
+{
+    if crate::try_with_app(&f) {
         return;
     }
     if retry {
-        DispatchQueue::main().exec_async(move || deliver_selection(region, false));
+        DispatchQueue::main().exec_async(move || deliver(f, what, false));
     } else {
-        eprintln!("snapr: app busy, selection result dropped");
+        eprintln!("snapr: app busy, {what} dropped");
     }
+}
+
+/// Hands a selection result to `App::on_selection` (see [`deliver`]).
+fn deliver_selection(region: Option<Rect>) {
+    deliver(move |app| app.on_selection(region), "selection result", true);
 }
 
 /// Reports `region` later, from the main queue (callers may be inside an `App` method).
 fn deliver_selection_later(region: Option<Rect>) {
-    DispatchQueue::main().exec_async(move || deliver_selection(region, true));
+    DispatchQueue::main().exec_async(move || deliver_selection(region));
+}
+
+/// Hands an editor action to `App::on_action` (see [`deliver`]).
+fn deliver_action(action: EditorAction) {
+    deliver(move |app| app.on_action(action), "editor action", true);
 }
 
 impl Platform for MacPlatform {
@@ -67,7 +84,7 @@ impl Platform for MacPlatform {
         };
         let previous = self.overlay.borrow_mut().take();
         drop(previous); // closes any stale overlay without reporting
-        match Overlay::show(frozen, info, Box::new(|r| deliver_selection(r, true))) {
+        match Overlay::show(frozen, info, Box::new(deliver_selection)) {
             Ok(overlay) => *self.overlay.borrow_mut() = Some(overlay),
             Err(e) => {
                 eprintln!("snapr: could not show the selection overlay: {e}");
@@ -76,17 +93,35 @@ impl Platform for MacPlatform {
         }
     }
 
-    // TASK 9: editor window.
-    fn open_editor(&self, _region_on_screen: Rect) {}
+    fn open_editor(&self, region_on_screen: Rect) {
+        // Called from inside `App::on_selection`: must not touch the `App`, and any result
+        // must be delivered later. The overlay (already hidden) and its image go first.
+        let overlay = self.overlay.borrow_mut().take();
+        drop(overlay);
+        let previous = self.editor.borrow_mut().take();
+        drop(previous);
+        let Some(info) = *self.display.borrow() else {
+            eprintln!("snapr: no captured display to edit on");
+            return DispatchQueue::main().exec_async(|| deliver_action(EditorAction::Cancel));
+        };
+        match EditorWindow::open(region_on_screen, info, Box::new(deliver_action)) {
+            Ok(editor) => *self.editor.borrow_mut() = Some(editor),
+            Err(e) => {
+                eprintln!("snapr: could not open the editor: {e}");
+                DispatchQueue::main().exec_async(|| deliver_action(EditorAction::Cancel));
+            }
+        }
+    }
 
     fn close_all_windows(&self) {
         let overlay = self.overlay.borrow_mut().take();
-        let had_overlay = overlay.is_some();
-        // Dropping the overlay closes its window without reporting a result.
+        let editor = self.editor.borrow_mut().take();
+        let closed_any = overlay.is_some() || editor.is_some();
+        // Dropping closes the windows without reporting and frees their images.
+        drop(editor);
         drop(overlay);
-        // TASK 8: also close the editor window here.
         *self.display.borrow_mut() = None;
-        if had_overlay {
+        if closed_any {
             // Back to idle with no windows: hand focus back to the previously active app.
             if let Some(mtm) = MainThreadMarker::new() {
                 NSApplication::sharedApplication(mtm).hide(None);
