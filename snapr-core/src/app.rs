@@ -47,6 +47,16 @@ impl<P: Platform> App<P> {
     }
 
     pub fn start(&mut self) {
+        self.register_hotkey();
+    }
+
+    /// Replaces the config and re-registers the hotkey (notifying on failure like `start`).
+    pub fn reload_config(&mut self, cfg: Config) {
+        self.cfg = cfg;
+        self.register_hotkey();
+    }
+
+    fn register_hotkey(&mut self) {
         match self.platform.register_hotkey(self.cfg.hotkey) {
             Ok(()) => {}
             Err(PlatformError::HotkeyTaken) => self.platform.notify(
@@ -572,5 +582,19 @@ mod tests {
         // App still runs.
         a.on_hotkey();
         assert_eq!(a.state(), State::Selecting);
+    }
+
+    #[test]
+    fn reload_config_registers_new_hotkey_and_notifies_when_taken() {
+        let mut a = app();
+        a.start();
+        let new = Config { hotkey: crate::config::Hotkey::parse("ctrl+alt+x").unwrap(), ..Config::default() };
+        a.reload_config(new.clone());
+        assert_eq!(a.platform().hotkeys.borrow().last(), Some(&new.hotkey));
+        assert!(a.platform().notifications.borrow().is_empty());
+        *a.platform().hotkey_result.borrow_mut() = Err(PlatformError::HotkeyTaken);
+        a.reload_config(new);
+        assert_eq!(a.platform().hotkeys.borrow().len(), 3);
+        assert!(a.platform().notifications.borrow()[0].contains("taken"));
     }
 }

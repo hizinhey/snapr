@@ -1,5 +1,5 @@
 [workspace]
-members = ["snapr-core"]
+members = ["snapr-core", "snapr-macos"]
 resolver = "2"
 
 [profile.release]

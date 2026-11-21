@@ -1,0 +1,15 @@
+[package]
+name = "snapr-macos"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "snapr"
+path = "src/main.rs"
+
+[dependencies]
+snapr-core = { path = "../snapr-core" }
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSObject", "NSGeometry", "NSThread", "NSRunLoop"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSView", "objc2-core-foundation", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSMenu", "NSMenuItem", "NSWorkspace", "NSRunningApplication"] }
+dispatch2 = "0.3"
