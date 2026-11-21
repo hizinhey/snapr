@@ -17,11 +17,13 @@ Requires macOS 14 or later (uses ScreenCaptureKit).
 
 On the first capture macOS asks for Screen Recording access, and snapr opens System Settings > Privacy & Security > Screen Recording. Enable snapr (or the terminal you started it from), then restart snapr; the first capture after granting may need a restart.
 
+> Known deviation from the design spec (§7): instead of an alert with a button, permission guidance is a notification, and System Settings opens at Screen Recording automatically. The app may need a restart after granting. All snapr messages (permission, save failures, hotkey taken, saved path) are notifications sent through `osascript`, so they appear as coming from Script Editor; if Script Editor notifications are not allowed (System Settings > Notifications > Script Editor), they are silent.
+
 ## Usage
 
-Run `snapr`, press `Cmd+Shift+S`, drag a region. Hold `Space` while dragging to move the region. `Esc` or right-click cancels; a region smaller than 3×3 px counts as cancel. While a capture or editor is open, the hotkey is ignored.
+Run `snapr`, press `Cmd+Shift+S`, drag a region. Hold `Space` while dragging to move the region. `Esc` or right-click cancels; a region smaller than 3×3 px counts as cancel. While selecting, the hotkey is ignored. While the editor is open, a hotkey that is also an editor shortcut runs that shortcut (the default `Cmd+Shift+S` is Save As); any other hotkey is ignored.
 
-Menu bar items: Open Config, Reload Config, Quit.
+Menu bar items: Capture, Open Config, Reload Config, Quit.
 
 ### Editor tools
 
@@ -44,7 +46,7 @@ Menu bar items: Open Config, Reload Config, Quit.
 | Quick save PNG to `save_dir` and close | `Cmd+S` (`snapr-YYYY-MM-DD-HH.MM.SS.png`) |
 | Save As (PNG/JPG dialog) | `Cmd+Shift+S` in editor, or toolbar button |
 | Undo / Redo | `Cmd+Z` / `Cmd+Shift+Z` |
-| Cancel and close | `Esc` |
+| Cancel and close (while typing text, the first Esc commits the text) | `Esc` |
 
 ### CLI
 
@@ -52,7 +54,9 @@ Menu bar items: Open Config, Reload Config, Quit.
 
 ## Configuration
 
-`~/.config/snapr/config.toml`, read at startup and on Reload Config. Missing file gives defaults; an invalid value gives the default for that key plus a notification. Set `SNAPR_CONFIG` to use another path.
+`~/.config/snapr/config.toml`, read at startup and on Reload Config. Missing file gives defaults; an invalid value gives the default for that key (plus a notification); a wrong-typed value or broken TOML falls back to ALL defaults (and leaves launch-at-login unchanged). Set `SNAPR_CONFIG` to use another path.
+
+Hotkey format: modifiers `cmd`|`shift`|`ctrl`|`alt` joined by `+`, then one single-character key (a-z, 0-9), e.g. `cmd+shift+s`; at least one of `cmd`/`ctrl`/`alt` is required. `default_stroke` is clamped to 1..=64 (with a notification).
 
 ```toml
 hotkey = "cmd+shift+s"

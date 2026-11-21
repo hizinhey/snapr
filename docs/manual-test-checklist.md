@@ -7,18 +7,20 @@ If something goes wrong with a stuck overlay: the overlay cancels itself after 3
 ## Smoke test (5 minutes)
 
 - [ ] 1. Start `target/release/snapr`: a menu bar icon appears, no Dock icon, no window.
-- [ ] 2. Press Cmd+Shift+S with Screen Recording not yet granted: an alert/notification appears and System Settings opens on Privacy > Screen Recording; no overlay shows. Grant permission, then quit and restart snapr.
+- [ ] 2. Press Cmd+Shift+S with Screen Recording not yet granted: a notification appears and System Settings opens on Privacy > Screen Recording; no overlay shows. Grant permission, then quit and restart snapr. If permission is already granted, skip to 3 (or remove snapr in System Settings > Privacy & Security > Screen Recording and relaunch to test the flow).
 - [ ] 3. With another app focused, press Cmd+Shift+S: the display under the cursor freezes and dims about 40 %, cursor is a crosshair.
 - [ ] 4. Drag-select a region: it shows at full brightness with a thin white border and a `W × H` pixel label; on mouse up the editor appears exactly over the region with no shift or blur, toolbar below it.
 - [ ] 5. Press `a` and drag an arrow, press `r` and drag a rectangle: both draw in the selected color; Cmd+Z removes the last one, Cmd+Shift+Z brings it back.
 - [ ] 6. Press `t`, click in the region, switch to the macOS Vietnamese Telex input source and type `Tiếng Việt` (do not type a trailing space): diacritics compose live.
-- [ ] 7. Press Ctrl+C right after the last letter: editor closes, and the pasted text contains `Việt` exactly once.
-- [ ] 8. Paste (Cmd+V) into Preview (File > New from Clipboard) and into Notes: the annotated image appears, sharp on Retina.
+- [ ] 7. Press Ctrl+C right after the last letter: the editor closes.
+- [ ] 8. Paste (Cmd+V) into Preview (File > New from Clipboard) and into Notes: the annotated image appears, sharp on Retina, and shows `Việt` exactly once.
 - [ ] 9. Capture again, press Cmd+S: a PNG `snapr-YYYY-MM-DD-HH.MM.SS.png` appears on the Desktop, a notification shows the path, the editor closes.
 - [ ] 10. Capture again, press Esc during selection, then again and press Esc in the editor: both cancel cleanly, focus returns to the previous app, and Cmd+Shift+S works again.
 
 ## Permission and startup
 
+- [ ] Before anything else: Script Editor notifications are allowed (System Settings > Notifications > Script Editor). ALL snapr messages (permission, save failure, hotkey taken, saved path) are delivered via `osascript` and are silent otherwise.
+- [ ] Permission flow (first run, Screen Recording not granted): press the hotkey; no overlay appears, System Settings opens at Privacy & Security > Screen Recording, and a notification mentions restarting snapr.
 - [ ] First run without Screen Recording permission, Cmd+Shift+S: system prompt and/or snapr notification, System Settings opens on Privacy > Screen Recording, no overlay.
 - [ ] After granting permission: capture works (restart snapr if the first capture still fails).
 - [ ] Start a second `snapr` while one is running: prints "snapr is already running" and exits; only one icon in the menu bar.
@@ -37,12 +39,17 @@ If something goes wrong with a stuck overlay: the overlay cancels itself after 3
 - [ ] Drag past the display edge: region is clamped to the display.
 - [ ] `W × H` label shows pixel size (twice the point size on Retina) and stays on screen near edges and corners.
 - [ ] The overlay covers the menu bar too, and also appears over a fullscreen app's Space.
-- [ ] Press the hotkey while selecting or editing: ignored, nothing breaks.
+- [ ] Press the hotkey while selecting: ignored, nothing breaks.
+- [ ] Capture with the cursor parked at the very top row of a secondary display (move it up until it stops): that display is captured, not the main one.
+- [ ] After a Copy (Ctrl+C) closes the editor, a SECOND capture shows the overlay immediately (the app unhides itself).
 
 ## Editor placement and tools
 
 - [ ] Region in the middle of the screen: editor sits exactly over it, no gray flash, pixels 1:1 on Retina and non-Retina, toolbar 8 pt below.
 - [ ] Region near the bottom edge: toolbar goes above; nearly the full screen: toolbar inside at the bottom; at left/right edges: toolbar clamped on screen.
+- [ ] Selection ending just above (or at) the Dock: the toolbar is never under the Dock and every button is clickable.
+- [ ] Selection that includes the menu bar strip: the editor is fully visible over the menu bar (no visual jump) and you can draw on that part.
+- [ ] Full-screen selection on a Retina display: drag-drawing (pen, rectangle, moving a shape) feels smooth.
 - [ ] Typing works immediately without clicking (press `r` and drag).
 - [ ] Each tool via toolbar and via keys `a r e p h t b v`: Shift+drag makes a square/circle with Rect/Ellipse; Highlight is translucent; Blur pixelates only the base image.
 - [ ] Active tool, color and stroke are highlighted in the toolbar, and update on key presses as well as clicks; tooltips show key letters.
@@ -69,6 +76,7 @@ If something goes wrong with a stuck overlay: the overlay cancels itself after 3
 - [ ] Two quick saves within the same second (separate captures): the second file gets a `-1` suffix, nothing is overwritten.
 - [ ] `save_dir = "~/Desktop"` (tilde) expands correctly.
 - [ ] `save_dir` missing or unwritable (e.g. `/nonexistent`): a notification gives the reason and the editor stays open; Save As still works.
+- [ ] Cmd+Shift+S in the editor opens the Save As panel (the default capture hotkey is forwarded to the editor), and the toolbar Save As button opens it too.
 - [ ] Save As (Cmd+Shift+S in the editor, or toolbar button): panel appears above the editor, opens in `save_dir`, name prefilled; save as `.png` and as `.jpg` and verify with `file <path>`; a name without extension becomes `.png`.
 - [ ] Cancel in the Save As panel leaves the editor open and usable (keys work).
 - [ ] While the Save As panel is open, press the capture hotkey: nothing crashes.
@@ -90,25 +98,25 @@ If something goes wrong with a stuck overlay: the overlay cancels itself after 3
 
 ## Memory
 
-Measure with `ps -o rss= -p $(pgrep -x snapr)` (KB).
+Measure with `ps -o rss= -p $(pgrep -x snapr)` (KB) and with `footprint $(pgrep -x snapr)` (`phys_footprint`, which is what Activity Monitor's Memory column shows; RSS alone also counts shared pages).
 
 - [ ] Idle RSS after 30 s (the README records 47 MB measured without a capture; target in the spec was 10 to 20 MB): note the number.
 - [ ] Do 5 full capture-then-Ctrl+C cycles, wait 10 s, run the `ps` command again: RSS returns to within about 5 MB of idle.
 - [ ] Same after 5 capture-then-Esc cycles.
+- [ ] `footprint $(pgrep -x snapr)`: note `phys_footprint` idle and again after one capture-then-Ctrl+C cycle.
 
 ## Known limitations / things to watch
 
 These are known and deferred; note them but do not count them as new failures.
 
 - Holding Space while dragging can push the region off the display edge, after which it shrinks as it is clamped.
-- The editor window floats above normal windows but under the menu bar and Dock, so a region overlapping them is partly covered, and the toolbar can be partly hidden when placed at the very top or bottom.
 - Notifications come from `osascript` (no app bundle), so they appear as coming from Script Editor.
+- Permission guidance is a notification plus System Settings opening automatically, not an alert with a button (a documented deviation from spec §7).
 - The first capture after granting Screen Recording may fail until snapr is restarted.
 - Dragging a shape on a very large Retina region may feel heavy, since each mouse move re-renders the whole image at native resolution.
 - Backspace removes one character, not a whole grapheme cluster. The text composition has no underline, and the IME candidate window anchors at the text origin, not at the caret.
 - While the Save As panel is open the editor does not redraw, so it may show the screen behind it until the panel closes.
 - Capture blocks for up to 5 s if the system is slow to return the screenshot. The snapr menu bar icon is also left out of screenshots.
-- A hotkey string without modifiers (e.g. `"s"`) is accepted by the config parser and would capture that bare key globally. Do not use it.
 - A wrong-typed config value (e.g. `default_stroke = "thick"`) makes the whole file fall back to defaults instead of just that key.
 - A Reload Config pressed while a capture or editor is open may be dropped.
 - A stale `$TMPDIR/snapr.sock` and `snapr.sock.lock` remain after quit; this is harmless.
