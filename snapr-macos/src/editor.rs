@@ -17,7 +17,7 @@ use objc2::runtime::{AnyObject, NSObject, Sel};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSBezierPath, NSColor, NSCursor, NSEvent,
-    NSEventModifierFlags, NSFloatingWindowLevel, NSResponder, NSScreen, NSTextInputClient, NSView,
+    NSEventModifierFlags, NSResponder, NSScreen, NSTextInputClient, NSView,
     NSWindow, NSWindowCollectionBehavior, NSWindowOrderingMode, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGFloat, CGPoint, CGRect, CGSize};
@@ -31,8 +31,9 @@ use snapr_core::{Document, EditorController, Image, Modifiers, Point, Rect, Rgba
 
 use crate::capture::DisplayInfo;
 use crate::cgimage::{draw_image, image_to_nsimage};
-use crate::geometry::display_local_to_global;
+use crate::geometry::{display_local_to_global, global_to_display_local};
 use crate::keymap::{map_key, KeyCommand, Mods};
+use crate::levels;
 use crate::mainq;
 use crate::toolbar::{self, Active, Item, Toolbar, ToolbarView};
 
@@ -615,12 +616,33 @@ fn active_view() -> Option<Retained<EditorView>> {
     ACTIVE.with(|a| a.borrow().as_ref().and_then(Weak::load))
 }
 
+/// `Some(is_editing_text)` while an editor is open, else `None`. A busy `App` (e.g. during
+/// the Save As modal) reads as not editing text.
+pub fn active_editing_text() -> Option<bool> {
+    active_view().map(|_| with_controller(|c| c.is_editing_text()).unwrap_or(false))
+}
+
+/// Runs `cmd` on the active editor exactly like the matching key press (IME flush, the
+/// one-action-in-flight guard). Returns false when no editor is open.
+pub fn dispatch_key(cmd: KeyCommand) -> bool {
+    let Some(view) = active_view() else { return false };
+    view.ivars().state.borrow_mut().comp.new_input();
+    view.dispatch(EditorCommand::Key(cmd));
+    true
+}
+
 /// Initial toolbar highlight, once the `App` borrow that opened the editor has ended.
 fn refresh_active() {
     if let Some(view) = active_view() {
         view.refresh_toolbar();
         view.setNeedsDisplay(true);
     }
+}
+
+/// The area the toolbar may occupy, in display-local top-left points: the screen's visible
+/// frame (no menu bar, no Dock).
+fn toolbar_bounds(info: &DisplayInfo) -> Rect {
+    global_to_display_local(info.visible, info.frame)
 }
 
 /// An open editor. Dropping it closes the windows and frees all state.
@@ -647,9 +669,9 @@ impl EditorWindow {
         window.setContentView(Some(&view));
         window.setFrame_display(frame, false);
 
-        let toolbar = Toolbar::new(mtm, NSFloatingWindowLevel);
-        let screen = Rect { x: 0.0, y: 0.0, w: info.frame.w, h: info.frame.h };
-        let local = toolbar::place(region, Toolbar::size(), screen);
+        let toolbar = Toolbar::new(mtm, levels::toolbar());
+        // Keep the toolbar out of the Dock and menu bar areas.
+        let local = toolbar::place(region, Toolbar::size(), toolbar_bounds(&info));
         toolbar.set_frame(display_local_to_global(local, info.frame));
         view.ivars().state.borrow_mut().toolbar = Some(Weak::from_retained(toolbar.view()));
 
@@ -712,7 +734,7 @@ fn new_window(mtm: MainThreadMarker, frame: CGRect) -> Retained<EditorNSWindow> 
     };
     // SAFETY: we own the window through `Retained`, so AppKit must not release it on close.
     unsafe { window.setReleasedWhenClosed(false) };
-    window.setLevel(NSFloatingWindowLevel);
+    window.setLevel(levels::editor());
     window.setCollectionBehavior(
         NSWindowCollectionBehavior::CanJoinAllSpaces
             | NSWindowCollectionBehavior::FullScreenAuxiliary,
@@ -842,6 +864,21 @@ mod tests {
         let b = f.text_box.expect("text box while editing");
         assert_eq!((b.x, b.y), (5.0, 6.0));
         assert!(b.w >= MIN_TEXT_BOX_W && b.h > 0.0);
+    }
+
+    #[test]
+    fn toolbar_bounds_is_the_display_local_visible_frame() {
+        // 1440x900 primary display, 25 pt menu bar, 80 pt Dock at the bottom.
+        let info = DisplayInfo {
+            frame: Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 },
+            visible: Rect { x: 0.0, y: 80.0, w: 1440.0, h: 795.0 },
+            scale: 2.0,
+        };
+        assert_eq!(toolbar_bounds(&info), Rect { x: 0.0, y: 25.0, w: 1440.0, h: 795.0 });
+        // A secondary display above the primary, with no Dock/menu bar.
+        let f = Rect { x: 0.0, y: 900.0, w: 2560.0, h: 1440.0 };
+        let info = DisplayInfo { frame: f, visible: f, scale: 1.0 };
+        assert_eq!(toolbar_bounds(&info), Rect { x: 0.0, y: 0.0, w: 2560.0, h: 1440.0 });
     }
 
     #[test]

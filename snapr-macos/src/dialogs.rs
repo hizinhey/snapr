@@ -4,9 +4,7 @@ use std::path::{Path, PathBuf};
 
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
-use objc2_app_kit::{
-    NSApplication, NSFloatingWindowLevel, NSModalResponseOK, NSSavePanel,
-};
+use objc2_app_kit::{NSApplication, NSModalResponseOK, NSSavePanel};
 use objc2_foundation::{NSArray, NSString, NSURL};
 use objc2_uniform_type_identifiers::UTType;
 
@@ -20,7 +18,7 @@ pub fn ensure_extension(path: PathBuf) -> PathBuf {
     PathBuf::from(s)
 }
 
-/// Shows a modal Save As panel above the (floating) editor. Returns the chosen path, or
+/// Shows a modal Save As panel above the editor. Returns the chosen path, or
 /// `None` on cancel / failure. Main thread only.
 ///
 /// This runs inside `App::on_action` while the `App` is mutably borrowed. The modal run
@@ -51,8 +49,8 @@ pub fn save_as(suggested_name: &str, dir: &Path) -> Option<PathBuf> {
     panel.setAllowsOtherFileTypes(false);
     panel.setCanCreateDirectories(true);
     panel.setExtensionHidden(false);
-    // Above the editor's floating level so the panel is never hidden behind it.
-    panel.setLevel(NSFloatingWindowLevel + 1);
+    // Above the editor's (status) level so the panel is never hidden behind it.
+    panel.setLevel(crate::levels::save_panel());
 
     if panel.runModal() != NSModalResponseOK {
         return None;

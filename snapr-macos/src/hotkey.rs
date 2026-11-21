@@ -6,6 +6,8 @@ use std::ffi::c_void;
 use snapr_core::platform::PlatformError;
 use snapr_core::Hotkey;
 
+use crate::keymap::{self, KeyCommand, Mods};
+
 pub const CMD_KEY: u32 = 0x100;
 pub const SHIFT_KEY: u32 = 0x200;
 pub const OPTION_KEY: u32 = 0x800;
@@ -77,6 +79,32 @@ pub fn to_carbon(h: Hotkey) -> Result<(u32, u32), PlatformError> {
     Ok((code, mods))
 }
 
+/// What a press of the registered global hotkey should do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyAction {
+    /// Start a capture (through `App::on_hotkey`).
+    Capture,
+    /// The editor is open and the combo is one of its shortcuts: run it there.
+    EditorCommand(KeyCommand),
+}
+
+/// Decides what a hotkey press does. `RegisterEventHotKey` combos are matched before the
+/// focused window sees the key, so the editor never gets a `keyDown:` for them; when an
+/// editor is open, the combo is translated exactly as a real key press would be.
+pub fn hotkey_action(h: &Hotkey, editor_active: bool, editing_text: bool) -> HotkeyAction {
+    if !editor_active {
+        return HotkeyAction::Capture;
+    }
+    let mods = Mods { cmd: h.cmd, shift: h.shift, ctrl: h.ctrl, alt: h.alt };
+    // Hotkey keys are single characters (never Esc/Delete), so the key code only matters
+    // for keymap's special keys; an unknown key gets a code that matches none of them.
+    let code = keycode_for(h.key).and_then(|c| u16::try_from(c).ok()).unwrap_or(u16::MAX);
+    match keymap::map_key(&h.key.to_string(), code, mods, editing_text) {
+        Some(cmd) => HotkeyAction::EditorCommand(cmd),
+        None => HotkeyAction::Capture,
+    }
+}
+
 #[repr(C)]
 struct EventTypeSpec {
     event_class: u32,
@@ -98,7 +126,7 @@ extern "C" {
     fn InstallEventHandler(
         target: *mut c_void,
         handler: EventHandler,
-        num_types: u32,
+        num_types: usize, // ItemCount = unsigned long
         types: *const EventTypeSpec,
         user_data: *mut c_void,
         out_ref: *mut *mut c_void,
@@ -121,11 +149,23 @@ const SIGNATURE: u32 = u32::from_be_bytes(*b"snpr");
 thread_local! {
     static HOTKEY_REF: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
     static HANDLER_INSTALLED: Cell<bool> = const { Cell::new(false) };
+    /// The combo currently registered, so a press can be translated for the editor.
+    static REGISTERED: Cell<Option<Hotkey>> = const { Cell::new(None) };
 }
 
 extern "C" fn on_hotkey_event(_next: *mut c_void, _event: *mut c_void, _user: *mut c_void) -> i32 {
-    // Delivered on the main thread by the application event target.
-    crate::trigger_capture();
+    // Delivered on the main thread by the application event target. The hotkey is matched
+    // before any window sees the key, so with the editor focused it never gets a keyDown:
+    // for this combo; run the editor's own shortcut for it instead (if it is one).
+    let editing_text = crate::editor::active_editing_text();
+    let action = match REGISTERED.with(Cell::get) {
+        Some(h) => hotkey_action(&h, editing_text.is_some(), editing_text.unwrap_or(false)),
+        None => HotkeyAction::Capture,
+    };
+    match action {
+        HotkeyAction::EditorCommand(cmd) if crate::editor::dispatch_key(cmd) => {}
+        _ => crate::trigger_capture(),
+    }
     0
 }
 
@@ -134,6 +174,7 @@ extern "C" fn on_hotkey_event(_next: *mut c_void, _event: *mut c_void, _user: *m
 pub fn register(h: Hotkey) -> Result<(), PlatformError> {
     let (code, mods) = to_carbon(h)?;
     let old = HOTKEY_REF.with(|r| r.replace(std::ptr::null_mut()));
+    REGISTERED.with(|r| r.set(None));
     if !old.is_null() {
         // SAFETY: `old` came from a successful RegisterEventHotKey and is unregistered once.
         unsafe { UnregisterEventHotKey(old) };
@@ -171,6 +212,7 @@ pub fn register(h: Hotkey) -> Result<(), PlatformError> {
         match st {
             0 => {
                 HOTKEY_REF.with(|r| r.set(hk));
+                REGISTERED.with(|r| r.set(Some(h)));
                 Ok(())
             }
             EVENT_HOTKEY_EXISTS_ERR => Err(PlatformError::HotkeyTaken),
@@ -200,6 +242,31 @@ mod tests {
             Err(PlatformError::Other(m)) => assert!(m.contains("not supported")),
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn default_hotkey_in_editor_is_save_as() {
+        let h = hk("cmd+shift+s");
+        assert_eq!(hotkey_action(&h, true, false), HotkeyAction::EditorCommand(KeyCommand::SaveAs));
+        assert_eq!(hotkey_action(&h, true, true), HotkeyAction::EditorCommand(KeyCommand::SaveAs));
+    }
+
+    #[test]
+    fn default_hotkey_without_editor_captures() {
+        assert_eq!(hotkey_action(&hk("cmd+shift+s"), false, false), HotkeyAction::Capture);
+    }
+
+    #[test]
+    fn custom_non_editor_hotkey_in_editor_captures() {
+        assert_eq!(hotkey_action(&hk("cmd+shift+x"), true, false), HotkeyAction::Capture);
+        assert_eq!(hotkey_action(&hk("ctrl+alt+0"), true, true), HotkeyAction::Capture);
+    }
+
+    #[test]
+    fn ctrl_c_hotkey_in_editor_is_copy() {
+        let h = hk("ctrl+c");
+        assert_eq!(hotkey_action(&h, true, false), HotkeyAction::EditorCommand(KeyCommand::Copy));
+        assert_eq!(hotkey_action(&h, false, false), HotkeyAction::Capture);
     }
 
     #[test]

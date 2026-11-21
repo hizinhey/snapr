@@ -18,9 +18,9 @@ use objc2_screen_capture_kit::{
     SCContentFilter, SCScreenshotManager, SCShareableContent, SCStreamConfiguration, SCWindow,
 };
 use snapr_core::platform::PlatformError;
-use snapr_core::{Image, Rect};
+use snapr_core::{Image, Point, Rect};
 
-use crate::geometry::point_in_rect;
+use crate::geometry::point_in_screen;
 use crate::permission;
 
 /// How long to wait for ScreenCaptureKit before giving up.
@@ -34,6 +34,9 @@ const PIXEL_FORMAT_BGRA: u32 = 0x4247_5241;
 pub struct DisplayInfo {
     /// AppKit global coordinates of the `NSScreen` frame: bottom-left origin, points.
     pub frame: Rect,
+    /// AppKit global `visibleFrame` of the same screen (excludes the menu bar and Dock);
+    /// equals `frame` when the screen does not report a usable one.
+    pub visible: Rect,
     /// Image pixel width ÷ frame width in points.
     pub scale: f32,
 }
@@ -79,17 +82,29 @@ pub fn capture_display_under_cursor() -> Result<(Image, DisplayInfo), PlatformEr
 
     let image = run_capture(req).map_err(PlatformError::Other)?;
     let frame = rect_from_cg(f);
+    let visible = usable_visible_frame(rect_from_cg(screen.visibleFrame()), frame);
     let scale = image.width as f32 / frame.w;
-    Ok((image, DisplayInfo { frame, scale }))
+    Ok((image, DisplayInfo { frame, visible, scale }))
 }
 
 /// The `NSScreen` whose frame contains the mouse, else the main screen.
 fn screen_under_cursor(mtm: MainThreadMarker) -> Option<Retained<NSScreen>> {
     let p = NSEvent::mouseLocation();
+    let p = Point { x: p.x as f32, y: p.y as f32 };
     NSScreen::screens(mtm)
         .iter()
-        .find(|s| point_in_rect(p.x as f32, p.y as f32, rect_from_cg(s.frame())))
+        .find(|s| point_in_screen(p, rect_from_cg(s.frame())))
         .or_else(|| NSScreen::mainScreen(mtm))
+}
+
+/// `visible` if it is a finite, non-empty rect, else `frame`.
+fn usable_visible_frame(visible: Rect, frame: Rect) -> Rect {
+    let finite = [visible.x, visible.y, visible.w, visible.h].iter().all(|v| v.is_finite());
+    if finite && visible.w > 0.0 && visible.h > 0.0 {
+        visible
+    } else {
+        frame
+    }
 }
 
 fn rect_from_cg(r: CGRect) -> Rect {
@@ -269,6 +284,20 @@ fn unpremultiply(rgba: &mut [u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unusable_visible_frame_falls_back_to_frame() {
+        let frame = Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 };
+        let vis = Rect { x: 0.0, y: 80.0, w: 1440.0, h: 795.0 };
+        assert_eq!(usable_visible_frame(vis, frame), vis);
+        for bad in [
+            Rect { w: 0.0, ..vis },
+            Rect { h: -1.0, ..vis },
+            Rect { x: f32::NAN, ..vis },
+        ] {
+            assert_eq!(usable_visible_frame(bad, frame), frame);
+        }
+    }
 
     #[test]
     fn unpremultiply_restores_straight_alpha() {

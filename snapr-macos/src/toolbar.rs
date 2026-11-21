@@ -4,7 +4,7 @@
 //! borderless `NSButton`s; the content view draws the rounded background, the color and
 //! stroke swatches, and the highlight of the active tool/color/stroke. Button clicks go to
 //! a target object that holds no references and hands the item to
-//! `editor::dispatch_to_active` — the same dispatch the editor's key handling uses.
+//! `editor::dispatch_item` — the same dispatch the editor's key handling uses.
 
 use std::cell::RefCell;
 
@@ -25,7 +25,8 @@ pub const GAP: f32 = 8.0;
 pub const INSET: f32 = 8.0;
 
 /// Where a `toolbar_size` toolbar goes for `region` on `screen` (all display-local,
-/// top-left-origin points; `screen` = (0, 0, w, h)): below the region when it fits, else
+/// top-left-origin points; `screen` is the usable area, normally the display's visible
+/// frame so the toolbar avoids the Dock and menu bar): below the region when it fits, else
 /// above, else inside at the region's bottom edge. Horizontally centered on the region,
 /// then shifted to stay on screen (left-aligned if wider than the screen).
 pub fn place(region: Rect, toolbar_size: (f32, f32), screen: Rect) -> Rect {
@@ -88,6 +89,20 @@ mod tests {
     #[test]
     fn clamped_at_right_edge() {
         assert_eq!(place(r(1400.0, 100.0, 40.0, 100.0), SIZE, SCREEN).x, 840.0);
+    }
+
+    #[test]
+    fn region_ending_at_dock_edge_never_puts_toolbar_under_the_dock() {
+        // Visible frame of a 900 pt display with an 80 pt Dock: bottom edge at 820.
+        let visible = r(0.0, 0.0, 1440.0, 820.0);
+        for top in [100.0, 500.0, 700.0, 0.0] {
+            let region = r(400.0, top, 400.0, 820.0 - top);
+            let t = place(region, SIZE, visible);
+            assert!(t.y + t.h <= 820.0, "region top {top}: toolbar {t:?} under the Dock");
+            assert!(t.y >= 0.0);
+        }
+        // Region ending at the Dock edge with room above: toolbar goes above it.
+        assert_eq!(place(r(400.0, 500.0, 400.0, 320.0), SIZE, visible).y, 452.0);
     }
 
     #[test]

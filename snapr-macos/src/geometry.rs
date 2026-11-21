@@ -59,9 +59,12 @@ pub fn snap_to_pixels(rect: Rect, scale: f32) -> Rect {
     }
 }
 
-/// Whether `(x, y)` lies inside `rect` (left/top edges inclusive, right/bottom exclusive).
-pub fn point_in_rect(x: f32, y: f32, rect: Rect) -> bool {
-    x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h
+/// Whether `p` (AppKit global, y up) is on the display whose frame is `frame`, with
+/// `NSMouseInRect` semantics for an unflipped rect: left and TOP edges inclusive, right and
+/// bottom exclusive. `NSEvent.mouseLocation` reports `y == maxY` on a display's top pixel
+/// row, so a half-open `[minY, maxY)` test would miss it and pick the wrong display.
+pub fn point_in_screen(p: Point, frame: Rect) -> bool {
+    p.x >= frame.x && p.x < frame.x + frame.w && p.y > frame.y && p.y <= frame.y + frame.h
 }
 
 /// `"W × H"` of a rect given in points, expressed in pixels.
@@ -204,12 +207,39 @@ mod tests {
     }
 
     #[test]
-    fn point_in_rect_edges() {
-        let rect = r(10.0, 10.0, 20.0, 20.0);
-        assert!(point_in_rect(10.0, 10.0, rect));
-        assert!(point_in_rect(29.9, 29.9, rect));
-        assert!(!point_in_rect(30.0, 15.0, rect));
-        assert!(!point_in_rect(9.9, 15.0, rect));
+    fn point_in_screen_top_edge_is_inside() {
+        let f = r(0.0, 0.0, 1440.0, 900.0);
+        // NSEvent.mouseLocation reports y == maxY on the top pixel row.
+        assert!(point_in_screen(pt(100.0, 900.0), f));
+        assert!(point_in_screen(pt(100.0, 450.0), f));
+    }
+
+    #[test]
+    fn point_in_screen_bottom_edge_is_outside() {
+        let f = r(0.0, 0.0, 1440.0, 900.0);
+        assert!(!point_in_screen(pt(100.0, 0.0), f));
+        assert!(point_in_screen(pt(100.0, 0.5), f));
+    }
+
+    #[test]
+    fn point_in_screen_left_inside_right_outside() {
+        let f = r(-1920.0, 0.0, 1920.0, 1080.0);
+        assert!(point_in_screen(pt(-1920.0, 500.0), f));
+        assert!(!point_in_screen(pt(0.0, 500.0), f));
+        assert!(!point_in_screen(pt(-1921.0, 500.0), f));
+    }
+
+    #[test]
+    fn shared_horizontal_boundary_belongs_to_exactly_one_display() {
+        let primary = r(0.0, 0.0, 1440.0, 900.0);
+        let above = r(0.0, 900.0, 2560.0, 1440.0);
+        for p in [pt(100.0, 900.0), pt(0.0, 900.0), pt(1000.0, 900.0)] {
+            let hits = [primary, above].iter().filter(|f| point_in_screen(p, **f)).count();
+            assert_eq!(hits, 1, "{p:?}");
+        }
+        // The top row of the upper (secondary) display belongs to it.
+        assert!(point_in_screen(pt(100.0, 2340.0), above));
+        assert!(!point_in_screen(pt(100.0, 2340.0), primary));
     }
 
     #[test]

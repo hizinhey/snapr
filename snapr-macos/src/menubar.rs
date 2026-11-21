@@ -1,6 +1,9 @@
 //! Status item and its menu.
 
 use std::cell::RefCell;
+use std::ffi::OsString;
+use std::path::Path;
+use std::process::{Command, Stdio};
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -17,6 +20,7 @@ const DEFAULT_CONFIG: &str = "\
 # snapr configuration. Run \"Reload Config\" from the menu bar after editing.
 
 # Capture hotkey: modifiers (cmd, shift, ctrl, alt) joined with '+', then one key (a-z, 0-9).
+# At least one of cmd, ctrl or alt is required.
 hotkey = \"cmd+shift+s\"
 
 # Where quick-saved screenshots go.
@@ -129,6 +133,15 @@ pub fn open_url(url: &str) {
     }
 }
 
+/// Arguments for the `open -t <path>` fallback used when `NSWorkspace` cannot open the
+/// config file. The path is ONE argv item (no shell).
+/// `open` documents no `--` terminator, so a relative path is prefixed with `./` and can
+/// never be read as an option (an absolute path starts with `/`).
+pub fn open_fallback_args(path: &Path) -> Vec<OsString> {
+    let path = if path.is_absolute() { path.to_path_buf() } else { Path::new(".").join(path) };
+    vec![OsString::from("-t"), path.into_os_string()]
+}
+
 fn open_config() {
     let path = crate::config_path();
     if !path.exists() {
@@ -144,12 +157,54 @@ fn open_config() {
         }
     }
     let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
-    NSWorkspace::sharedWorkspace().openURL(&url);
+    if NSWorkspace::sharedWorkspace().openURL(&url) {
+        return;
+    }
+    // No app registered for .toml (or the URL failed): try the default text editor.
+    if let Err(e) = open_in_text_editor(&path) {
+        crate::notify::notify(&format!(
+            "Could not open the config file ({e}). Edit it at {}",
+            path.display()
+        ));
+    }
+}
+
+/// Spawns `open -t <path>` (no shell); the child is reaped on a detached thread, which
+/// shows the path in a notification if `open` itself fails.
+fn open_in_text_editor(path: &Path) -> std::io::Result<()> {
+    let mut child = Command::new("open")
+        .args(open_fallback_args(path))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let shown = path.display().to_string();
+    std::thread::spawn(move || match child.wait() {
+        Ok(status) if status.success() => {}
+        _ => crate::notify::notify(&format!("Could not open the config file. Edit it at {shown}")),
+    });
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fallback_args_keep_an_absolute_path_with_spaces_as_one_item() {
+        let p = Path::new("/Users/me/My Config/-snapr config.toml");
+        let args = open_fallback_args(p);
+        assert_eq!(args, vec![OsString::from("-t"), OsString::from("/Users/me/My Config/-snapr config.toml")]);
+    }
+
+    #[test]
+    fn fallback_args_never_let_a_relative_path_start_with_a_dash() {
+        let args = open_fallback_args(Path::new("-n config.toml"));
+        assert_eq!(args.len(), 2);
+        assert_eq!(args[0], OsString::from("-t"));
+        assert!(!args[1].to_string_lossy().starts_with('-'), "{args:?}");
+        assert!(Path::new(&args[1]).ends_with("-n config.toml"), "{args:?}");
+    }
 
     #[test]
     fn default_config_text_parses_to_defaults() {

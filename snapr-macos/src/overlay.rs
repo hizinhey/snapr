@@ -20,7 +20,7 @@ use objc2::{
 use objc2_app_kit::{
     NSApplication, NSBackingStoreType, NSBezierPath, NSColor, NSCursor,
     NSEvent, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext,
-    NSImage, NSResponder, NSScreen, NSStatusWindowLevel, NSStringDrawing, NSView, NSWindow,
+    NSImage, NSResponder, NSScreen, NSStringDrawing, NSView, NSWindow,
     NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
@@ -469,6 +469,8 @@ impl Overlay {
         schedule_idle_check(generation, IDLE_TIMEOUT);
 
         let app = NSApplication::sharedApplication(mtm);
+        // The app is hidden when the previous capture closed (`close_all_windows`).
+        app.unhide(None);
         // `activateIgnoringOtherApps:` is deprecated since macOS 14, but the cooperative
         // `activate` may not bring an accessory app forward; key events need it frontmost.
         #[allow(deprecated)]
@@ -507,7 +509,7 @@ fn new_window(mtm: MainThreadMarker, frame: CGRect) -> Retained<OverlayWindow> {
     };
     // SAFETY: we own the window through `Retained`, so AppKit must not release it on close.
     unsafe { window.setReleasedWhenClosed(false) };
-    window.setLevel(NSStatusWindowLevel + 1);
+    window.setLevel(crate::levels::overlay());
     window.setCollectionBehavior(
         NSWindowCollectionBehavior::CanJoinAllSpaces
             | NSWindowCollectionBehavior::FullScreenAuxiliary,

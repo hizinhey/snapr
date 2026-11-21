@@ -8,6 +8,7 @@ mod geometry;
 mod hotkey;
 mod ipc;
 mod keymap;
+mod levels;
 mod mainq;
 mod menubar;
 mod notify;
