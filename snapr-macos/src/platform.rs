@@ -1,4 +1,4 @@
-//! `Platform` implementation for macOS. Clipboard/dialogs are still stubs.
+//! `Platform` implementation for macOS.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -19,15 +19,23 @@ pub struct MacPlatform {
     display: RefCell<Option<DisplayInfo>>,
     overlay: RefCell<Option<Overlay>>,
     editor: RefCell<Option<EditorWindow>>,
+    /// Configured save directory: the Save As panel opens here.
+    save_dir: RefCell<PathBuf>,
 }
 
 impl MacPlatform {
-    pub fn new() -> Self {
+    pub fn new(save_dir: PathBuf) -> Self {
         MacPlatform {
+            save_dir: RefCell::new(save_dir),
             display: RefCell::new(None),
             overlay: RefCell::new(None),
             editor: RefCell::new(None),
         }
+    }
+
+    /// Called on config reload alongside `App::reload_config`.
+    pub fn set_save_dir(&self, dir: PathBuf) {
+        *self.save_dir.borrow_mut() = dir;
     }
 }
 
@@ -129,14 +137,13 @@ impl Platform for MacPlatform {
         }
     }
 
-    // TASK 9: NSPasteboard PNG.
-    fn set_clipboard_png(&self, _png: &[u8]) -> Result<(), PlatformError> {
-        Err(PlatformError::Other("not implemented yet".into()))
+    fn set_clipboard_png(&self, png: &[u8]) -> Result<(), PlatformError> {
+        crate::clipboard::set_png(png)
     }
 
-    // TASK 9: NSSavePanel.
-    fn save_dialog(&self, _suggested_name: &str) -> Option<PathBuf> {
-        None
+    fn save_dialog(&self, suggested_name: &str) -> Option<PathBuf> {
+        let dir = self.save_dir.borrow().clone();
+        crate::dialogs::save_as(suggested_name, &dir).map(crate::dialogs::ensure_extension)
     }
 
     fn notify(&self, msg: &str) {

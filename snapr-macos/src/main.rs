@@ -1,4 +1,7 @@
 mod capture;
+mod clipboard;
+mod dialogs;
+mod login_item;
 mod cgimage;
 mod editor;
 mod geometry;
@@ -70,7 +73,19 @@ pub(crate) fn reload_config() {
     for w in &warnings {
         notify::notify(w);
     }
-    with_app(|app| app.reload_config(cfg));
+    apply_launch_at_login(cfg.launch_at_login);
+    let save_dir = cfg.save_dir.clone();
+    with_app(|app| {
+        app.platform().set_save_dir(save_dir);
+        app.reload_config(cfg);
+    });
+}
+
+/// Syncs the LaunchAgent with the config; failures are reported, never fatal.
+fn apply_launch_at_login(enabled: bool) {
+    if let Err(msg) = login_item::apply(enabled) {
+        notify::notify(&msg);
+    }
 }
 
 fn usage() -> ! {
@@ -109,7 +124,9 @@ fn run_app() -> ! {
     menubar::install(mtm);
 
     let (cfg, warnings) = Config::load(&config_path());
-    APP.with(|a| *a.borrow_mut() = Some(App::new(MacPlatform::new(), cfg)));
+    apply_launch_at_login(cfg.launch_at_login);
+    let platform = MacPlatform::new(cfg.save_dir.clone());
+    APP.with(|a| *a.borrow_mut() = Some(App::new(platform, cfg)));
     with_app(|app| {
         app.start();
         for w in &warnings {
