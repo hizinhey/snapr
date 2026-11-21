@@ -1,6 +1,9 @@
 pub mod config;
 pub mod editor;
 pub mod history;
+pub mod imageops;
+pub mod render;
+pub mod text;
 pub mod shapes;
 pub mod types;
 
