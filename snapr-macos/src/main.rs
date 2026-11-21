@@ -1,7 +1,10 @@
+mod capture;
+mod geometry;
 mod hotkey;
 mod ipc;
 mod menubar;
 mod notify;
+mod overlay;
 mod permission;
 mod platform;
 
@@ -26,14 +29,23 @@ thread_local! {
 /// hop) arrives from the main run loop, never from inside an `App` method, so the borrow
 /// is free; if it somehow is not, the event is dropped instead of panicking.
 pub(crate) fn with_app(f: impl FnOnce(&mut App<MacPlatform>)) {
+    if !try_with_app(f) {
+        eprintln!("snapr: app busy, event dropped");
+    }
+}
+
+/// Like [`with_app`], but reports a busy cell (returns false) instead of logging, so the
+/// caller can retry later.
+pub(crate) fn try_with_app(f: impl FnOnce(&mut App<MacPlatform>)) -> bool {
     APP.with(|a| match a.try_borrow_mut() {
         Ok(mut guard) => {
             if let Some(app) = guard.as_mut() {
                 f(app);
             }
+            true
         }
-        Err(_) => eprintln!("snapr: app busy, event dropped"),
-    });
+        Err(_) => false,
+    })
 }
 
 pub(crate) fn trigger_capture() {
@@ -92,7 +104,7 @@ fn run_app() -> ! {
     menubar::install(mtm);
 
     let (cfg, warnings) = Config::load(&config_path());
-    APP.with(|a| *a.borrow_mut() = Some(App::new(MacPlatform, cfg)));
+    APP.with(|a| *a.borrow_mut() = Some(App::new(MacPlatform::new(), cfg)));
     with_app(|app| {
         app.start();
         for w in &warnings {

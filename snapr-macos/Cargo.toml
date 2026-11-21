@@ -10,6 +10,10 @@ path = "src/main.rs"
 [dependencies]
 snapr-core = { path = "../snapr-core" }
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSObject", "NSGeometry", "NSThread", "NSRunLoop"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSView", "objc2-core-foundation", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSMenu", "NSMenuItem", "NSWorkspace", "NSRunningApplication"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSObject", "NSGeometry", "NSThread", "NSRunLoop", "NSArray", "NSDictionary", "NSValue", "NSError", "NSAttributedString", "NSEnumerator"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSView", "objc2-core-foundation", "objc2-core-graphics", "NSStatusBar", "NSStatusItem", "NSStatusBarButton", "NSButton", "NSControl", "NSMenu", "NSMenuItem", "NSWorkspace", "NSRunningApplication", "NSWindow", "NSScreen", "NSEvent", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSColor", "NSBezierPath", "NSFont", "NSCursor", "NSAttributedString", "NSStringDrawing"] }
 dispatch2 = "0.3"
+objc2-screen-capture-kit = { version = "0.3", default-features = false, features = ["std", "block2", "libc", "objc2-core-graphics", "SCShareableContent", "SCStream", "SCScreenshotManager"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGColorSpace", "CGContext", "CGImage", "CGBitmapContext", "CGDataProvider"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "CFData", "CFString"] }
+block2 = "0.6"
