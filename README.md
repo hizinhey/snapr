@@ -1,0 +1,94 @@
+# snapr
+
+A lightweight macOS screenshot tool written in Rust. It lives in the menu bar (no Dock icon). Press `Cmd+Shift+S` anywhere, drag to select a screen region, annotate it with a few basic tools, then copy it with `Ctrl+C` or save it as PNG/JPG. It uses native AppKit through `objc2` and CPU-only rendering (`tiny-skia`): no webview, no GPU.
+
+> Status: `snapr-core` is unit tested. The macOS GUI paths (hotkey, overlay, editor, clipboard, dialogs, launch at login) have **not yet been exercised on a real run**. See [docs/manual-test-checklist.md](docs/manual-test-checklist.md).
+
+## Build and run
+
+```
+cargo build --release -p snapr-macos
+target/release/snapr
+```
+
+Requires macOS 14 or later (uses ScreenCaptureKit).
+
+### Screen Recording permission
+
+On the first capture macOS asks for Screen Recording access, and snapr opens System Settings > Privacy & Security > Screen Recording. Enable snapr (or the terminal you started it from), then restart snapr; the first capture after granting may need a restart.
+
+## Usage
+
+Run `snapr`, press `Cmd+Shift+S`, drag a region. Hold `Space` while dragging to move the region. `Esc` or right-click cancels; a region smaller than 3×3 px counts as cancel. While a capture or editor is open, the hotkey is ignored.
+
+Menu bar items: Open Config, Reload Config, Quit.
+
+### Editor tools
+
+| Tool | Key | Notes |
+|---|---|---|
+| Arrow | `A` | drag start to end |
+| Rectangle | `R` | `Shift` = square |
+| Ellipse | `E` | `Shift` = circle |
+| Pen | `P` | freehand |
+| Highlight | `H` | thick, semi-transparent |
+| Text | `T` | click to place; `Enter` = newline; `Esc` or click outside commits |
+| Blur/Pixelate | `B` | drag a region; pixelate by default |
+| Select | `V` | select and move shapes; `Delete` removes |
+
+### Shortcuts
+
+| Action | Shortcut |
+|---|---|
+| Copy to clipboard and close | `Ctrl+C` (also `Cmd+C`) |
+| Quick save PNG to `save_dir` and close | `Cmd+S` (`snapr-YYYY-MM-DD-HH.MM.SS.png`) |
+| Save As (PNG/JPG dialog) | `Cmd+Shift+S` in editor, or toolbar button |
+| Undo / Redo | `Cmd+Z` / `Cmd+Shift+Z` |
+| Cancel and close | `Esc` |
+
+### CLI
+
+`snapr capture` triggers a capture in the running instance (useful for binding in other tools). It prints "snapr is not running" and exits 1 if no instance is running. Starting a second `snapr` reports "snapr is already running".
+
+## Configuration
+
+`~/.config/snapr/config.toml`, read at startup and on Reload Config. Missing file gives defaults; an invalid value gives the default for that key plus a notification. Set `SNAPR_CONFIG` to use another path.
+
+```toml
+hotkey = "cmd+shift+s"
+save_dir = "~/Desktop"
+default_color = "#FF3B30"
+default_stroke = 3
+launch_at_login = false
+```
+
+### Launch at login
+
+`launch_at_login = true` writes a user LaunchAgent, `~/Library/LaunchAgents/com.snapr.app.plist` (`RunAtLoad`, and `KeepAlive` with `SuccessfulExit = false` so it restarts only after a crash, not after Quit). `false` removes it. It is applied at startup and on Reload Config. If the config file cannot be read or parsed, the existing LaunchAgent is left unchanged.
+
+## Measurements
+
+Measured on 2026-11-22, macOS 26.7.3, arm64:
+
+- Release binary `target/release/snapr`: 1,768,448 bytes (1.69 MB), under the 8 MB flag threshold. Profile: `opt-level = "z"`, `lto`, `codegen-units = 1`, `strip`, `panic = "abort"`.
+- Idle RSS (30 s after launch, no capture): 47,008 / 47,008 / 46,976 KB (about 46 MB). This is above the spec's 10 to 20 MB estimate (a measurement target, not a guarantee); not yet investigated.
+- RSS after a capture-then-copy cycle: not measured (needs the GUI); it is a checklist item.
+
+## Architecture
+
+Cargo workspace with a hard boundary between portable logic and OS code.
+
+- `snapr-core/`: pure Rust, no OS dependencies, unit tested. Shape model, undo/redo, editor controller, `tiny-skia` renderer (the same function draws the editor view and the export), pixelate/blur, PNG/JPG encoding, TOML config, the app state machine (Idle, Capturing, Selecting, Editing) and the `Platform` trait.
+- `snapr-macos/`: the `snapr` binary. All `objc2`/FFI code: Carbon hotkey, ScreenCaptureKit capture, overlay, editor window and toolbar, clipboard, save dialog, menu bar, notifications (via `osascript`), permission check, `snapr capture` IPC over a Unix socket at `$TMPDIR/snapr.sock`, LaunchAgent handling.
+
+Shapes are stored in point coordinates and rendered at the display scale, so exports are at native Retina resolution. When idle there are no windows or image buffers.
+
+## Future Linux port (not in scope now)
+
+`snapr-core` has no OS dependencies and all OS access goes through `Platform`, so a `snapr-linux` crate could implement it. On Wayland there is no generic global hotkey API: use the GlobalShortcuts portal where available, otherwise bind `snapr capture` in system settings. Capture would go through `xdg-desktop-portal`, region selection through a fullscreen window, and the tray through StatusNotifierItem.
+
+## Testing
+
+`cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings`. For the real-Mac pass, follow [docs/manual-test-checklist.md](docs/manual-test-checklist.md).
+
+Design spec: `docs/superpowers/specs/2026-11-22-snapr-design.md`.
