@@ -1,5 +1,6 @@
 pub mod config;
 pub mod editor;
+pub mod export;
 pub mod history;
 pub mod imageops;
 pub mod render;
