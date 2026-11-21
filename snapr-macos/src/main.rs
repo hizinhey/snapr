@@ -73,12 +73,24 @@ pub(crate) fn reload_config() {
     for w in &warnings {
         notify::notify(w);
     }
-    apply_launch_at_login(cfg.launch_at_login);
+    if config_file_failed(&warnings) {
+        notify::notify("launch at login left unchanged because the config file could not be read");
+    } else {
+        apply_launch_at_login(cfg.launch_at_login);
+    }
     let save_dir = cfg.save_dir.clone();
     with_app(|app| {
         app.platform().set_save_dir(save_dir);
         app.reload_config(cfg);
     });
+}
+
+/// True when `Config::load` fell back to defaults because the file was unreadable or
+/// unparseable (its warnings start with these prefixes; pinned by a contract test).
+fn config_file_failed(warnings: &[String]) -> bool {
+    warnings
+        .iter()
+        .any(|w| w.starts_with("cannot read") || w.starts_with("cannot parse"))
 }
 
 /// Syncs the LaunchAgent with the config; failures are reported, never fatal.
@@ -124,7 +136,11 @@ fn run_app() -> ! {
     menubar::install(mtm);
 
     let (cfg, warnings) = Config::load(&config_path());
-    apply_launch_at_login(cfg.launch_at_login);
+    if config_file_failed(&warnings) {
+        eprintln!("snapr: launch at login left unchanged because the config file could not be read");
+    } else {
+        apply_launch_at_login(cfg.launch_at_login);
+    }
     let platform = MacPlatform::new(cfg.save_dir.clone());
     APP.with(|a| *a.borrow_mut() = Some(App::new(platform, cfg)));
     with_app(|app| {
@@ -151,5 +167,47 @@ fn main() {
         [] => run_app(),
         [a] if a == "capture" => run_capture_client(),
         _ => usage(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load_text(tag: &str, text: Option<&str>) -> Vec<String> {
+        let dir = std::env::temp_dir().join(format!("snapr-cfgfail-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        if let Some(t) = text {
+            std::fs::write(&path, t).unwrap();
+        }
+        let (_, warnings) = Config::load(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+        warnings
+    }
+
+    #[test]
+    fn unparseable_file_counts_as_failed() {
+        let w = load_text("garbage", Some("this is = = not toml ["));
+        assert!(!w.is_empty() && config_file_failed(&w), "{w:?}");
+    }
+
+    #[test]
+    fn wrong_type_for_launch_at_login_counts_as_failed() {
+        let w = load_text("type", Some("launch_at_login = \"yes\"\n"));
+        assert!(!w.is_empty() && config_file_failed(&w), "{w:?}");
+    }
+
+    #[test]
+    fn invalid_color_only_is_not_a_file_failure() {
+        let w = load_text("color", Some("default_color = \"nope\"\n"));
+        assert!(!w.is_empty() && !config_file_failed(&w), "{w:?}");
+    }
+
+    #[test]
+    fn missing_file_is_not_a_file_failure() {
+        let w = load_text("missing", None);
+        assert!(!config_file_failed(&w), "{w:?}");
     }
 }
