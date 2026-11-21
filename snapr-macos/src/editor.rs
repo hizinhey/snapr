@@ -72,11 +72,65 @@ fn with_controller<R>(f: impl FnOnce(&mut EditorController) -> R) -> Option<R> {
     out
 }
 
+/// IME marked-text bookkeeping (pure). Marked text is committed into the pending text
+/// before anything that would end or export the text, exactly once.
+#[derive(Debug, Default)]
+struct Composition {
+    marked: String,
+    /// The last flushed string, so an IME that echoes it back through `insertText` right
+    /// after we flushed/discarded does not insert it twice.
+    flushed: Option<String>,
+}
+
+impl Composition {
+    fn set_marked(&mut self, s: &str) {
+        self.flushed = None;
+        self.marked.clear();
+        self.marked.push_str(s);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.marked.is_empty()
+    }
+
+    fn utf16_len(&self) -> usize {
+        self.marked.encode_utf16().count()
+    }
+
+    /// Takes the marked text to commit (emptying it first), or `None` if there is none.
+    fn take_for_commit(&mut self) -> Option<String> {
+        if self.marked.is_empty() {
+            return None;
+        }
+        let taken = std::mem::take(&mut self.marked);
+        self.flushed = Some(taken.clone());
+        Some(taken)
+    }
+
+    /// The IME committed `s`; returns whether it should be inserted (false for an echo of
+    /// the text we just flushed).
+    fn accept_insert(&mut self, s: &str) -> bool {
+        self.marked.clear();
+        self.flushed.take().is_none_or(|f| f != s)
+    }
+
+    /// Forgets the echo guard (a new key press starts fresh input).
+    fn new_input(&mut self) {
+        self.flushed = None;
+    }
+
+    /// Drops everything without committing (the editor is closing).
+    fn clear(&mut self) {
+        self.marked.clear();
+        self.flushed = None;
+    }
+}
+
 struct ViewState {
     /// `None` once the editor is closed.
     on_action: Option<Rc<OnAction>>,
     /// IME marked text currently shown as composition.
-    marked: String,
+    comp: Composition,
     toolbar: Option<Weak<ToolbarView>>,
 }
 
@@ -151,9 +205,9 @@ define_class!(
         #[unsafe(method(mouseDown:))]
         fn mouse_down(&self, event: &NSEvent) {
             let (p, m) = self.pointer(event);
+            // A Text click commits the previous text: put the IME's marked word in first.
+            self.flush_composition();
             with_controller(|c| c.pointer_down(p, m));
-            // A Text click commits the previous text: drop any IME composition with it.
-            self.end_composition();
             self.setNeedsDisplay(true);
         }
 
@@ -173,6 +227,7 @@ define_class!(
 
         #[unsafe(method(rightMouseDown:))]
         fn right_mouse_down(&self, _event: &NSEvent) {
+            self.flush_composition();
             self.dispatch(EditorCommand::Key(KeyCommand::CommitText));
         }
 
@@ -188,17 +243,25 @@ define_class!(
         #[unsafe(method(insertText:replacementRange:))]
         fn insert_text(&self, string: &AnyObject, _replacement: NSRange) {
             let s = text_of(string);
-            self.ivars().state.borrow_mut().marked.clear();
-            with_controller(|c| c.text_input(&s));
+            let accept = self.ivars().state.borrow_mut().comp.accept_insert(&s);
+            if accept {
+                with_controller(|c| c.text_input(&s));
+            } else {
+                // Echo of a word we already committed: just drop the controller's copy.
+                with_controller(|c| c.set_composition(""));
+            }
             self.setNeedsDisplay(true);
         }
 
         #[unsafe(method(doCommandBySelector:))]
         fn do_command_by_selector(&self, selector: Sel) {
-            // Return inserts a newline; other editing commands (deleteBackward:, moves) are
-            // not supported by the core text model and are ignored.
+            // Return inserts a newline and Backspace deletes the last pending char; other
+            // editing commands (moves, forward delete) are not supported and are ignored.
             if selector == sel!(insertNewline:) || selector == sel!(insertLineBreak:) {
                 with_controller(|c| c.text_input("\n"));
+                self.setNeedsDisplay(true);
+            } else if selector == sel!(deleteBackward:) {
+                with_controller(|c| c.backspace());
                 self.setNeedsDisplay(true);
             }
         }
@@ -206,15 +269,18 @@ define_class!(
         #[unsafe(method(setMarkedText:selectedRange:replacementRange:))]
         fn set_marked_text(&self, string: &AnyObject, _selected: NSRange, _replacement: NSRange) {
             let s = text_of(string);
+            self.ivars().state.borrow_mut().comp.set_marked(&s);
             with_controller(|c| c.set_composition(&s));
-            self.ivars().state.borrow_mut().marked = s;
             self.setNeedsDisplay(true);
         }
 
         #[unsafe(method(unmarkText))]
+        /// Accepts the marked text as currently displayed (Apple's documented semantics).
         fn unmark_text(&self) {
-            self.ivars().state.borrow_mut().marked.clear();
-            with_controller(|c| c.set_composition(""));
+            let taken = self.ivars().state.borrow_mut().comp.take_for_commit();
+            if let Some(m) = taken {
+                with_controller(|c| c.text_input(&m));
+            }
             self.setNeedsDisplay(true);
         }
 
@@ -343,7 +409,7 @@ impl EditorView {
         let this = mtm.alloc::<Self>().set_ivars(EditorViewIvars {
             state: RefCell::new(ViewState {
                 on_action: Some(Rc::new(on_action)),
-                marked: String::new(),
+                comp: Composition::default(),
                 toolbar: None,
             }),
         });
@@ -358,7 +424,7 @@ impl EditorView {
     }
 
     fn marked_len(&self) -> NSUInteger {
-        self.ivars().state.borrow().marked.encode_utf16().count()
+        self.ivars().state.borrow().comp.utf16_len()
     }
 
     fn draw(&self) {
@@ -376,6 +442,7 @@ impl EditorView {
     }
 
     fn handle_key(&self, event: &NSEvent) {
+        self.ivars().state.borrow_mut().comp.new_input();
         let mods = mods_of(event.modifierFlags());
         let chars = event
             .charactersIgnoringModifiers()
@@ -403,6 +470,11 @@ impl EditorView {
 
     /// Executes a key/toolbar command.
     pub fn dispatch(&self, cmd: EditorCommand) {
+        // Anything that commits, exports, undoes or switches tools must see the IME's
+        // marked word as typed text first. Color/stroke changes leave the composition alone.
+        if !matches!(cmd, EditorCommand::Color(_) | EditorCommand::Stroke(_)) {
+            self.flush_composition();
+        }
         match cmd {
             EditorCommand::Key(KeyCommand::Copy) => return self.fire(EditorAction::Copy),
             EditorCommand::Key(KeyCommand::QuickSave) => return self.fire(EditorAction::QuickSave),
@@ -419,11 +491,9 @@ impl EditorView {
             }
             EditorCommand::Key(KeyCommand::CommitText) => {
                 with_controller(|c| c.commit_text());
-                self.end_composition();
             }
             EditorCommand::Key(KeyCommand::SelectTool(t)) => {
                 with_controller(|c| c.set_tool(t));
-                self.end_composition();
                 if let Some(window) = self.window() {
                     window.invalidateCursorRectsForView(self);
                 }
@@ -455,12 +525,23 @@ impl EditorView {
         });
     }
 
-    /// Drops IME marked text after the controller committed/discarded the pending text.
-    fn end_composition(&self) {
+    /// Commits the IME's marked text into the pending text (once; the local copy is cleared
+    /// before anything else runs) and tells the IME the composition is over.
+    fn flush_composition(&self) {
+        let taken = self.ivars().state.borrow_mut().comp.take_for_commit();
+        let Some(marked) = taken else { return };
+        with_controller(|c| c.text_input(&marked));
+        if let Some(ctx) = self.inputContext() {
+            ctx.discardMarkedText();
+        }
+    }
+
+    /// Drops IME marked text without committing it (the editor is closing).
+    fn discard_composition(&self) {
         let had_marked = {
             let mut st = self.ivars().state.borrow_mut();
-            let had = !st.marked.is_empty();
-            st.marked.clear();
+            let had = !st.comp.is_empty();
+            st.comp.clear();
             had
         };
         if had_marked {
@@ -506,7 +587,7 @@ impl EditorView {
 
     /// Detaches the view from the `App` and the toolbar (called when the editor closes).
     fn detach(&self) {
-        self.end_composition();
+        self.discard_composition();
         let mut st = self.ivars().state.borrow_mut();
         st.on_action = None;
         st.toolbar = None;
@@ -642,6 +723,69 @@ fn new_window(mtm: MainThreadMarker, frame: CGRect) -> Retained<EditorNSWindow> 
     window.setOpaque(false);
     window.setBackgroundColor(Some(&NSColor::clearColor()));
     window
+}
+
+#[cfg(test)]
+mod composition_tests {
+    use super::*;
+
+    #[test]
+    fn flush_with_marked_text_commits_it_exactly_once() {
+        let mut c = Composition::default();
+        c.set_marked("Việt");
+        assert_eq!(c.take_for_commit().as_deref(), Some("Việt"));
+        assert!(c.is_empty());
+        assert_eq!(c.take_for_commit(), None);
+    }
+
+    #[test]
+    fn flush_with_empty_marked_does_nothing() {
+        let mut c = Composition::default();
+        assert_eq!(c.take_for_commit(), None);
+        c.set_marked("a");
+        c.set_marked("");
+        assert_eq!(c.take_for_commit(), None);
+    }
+
+    #[test]
+    fn unmark_then_insert_of_same_string_does_not_double_insert() {
+        let mut c = Composition::default();
+        c.set_marked("Việt");
+        assert_eq!(c.take_for_commit().as_deref(), Some("Việt")); // unmarkText / flush
+        assert!(!c.accept_insert("Việt")); // IME echo
+        assert!(c.accept_insert("Việt")); // the echo guard is single-use
+    }
+
+    #[test]
+    fn insert_of_other_text_after_flush_is_accepted() {
+        let mut c = Composition::default();
+        c.set_marked("ab");
+        c.take_for_commit();
+        assert!(c.accept_insert("x"));
+    }
+
+    #[test]
+    fn new_marked_text_or_key_resets_echo_guard() {
+        let mut c = Composition::default();
+        c.set_marked("ab");
+        c.take_for_commit();
+        c.set_marked("a");
+        assert!(c.accept_insert("ab"));
+        let mut c = Composition::default();
+        c.set_marked("ab");
+        c.take_for_commit();
+        c.new_input();
+        assert!(c.accept_insert("ab"));
+    }
+
+    #[test]
+    fn insert_clears_marked_text() {
+        let mut c = Composition::default();
+        c.set_marked("tiê");
+        assert!(c.accept_insert("tiếng"));
+        assert!(c.is_empty());
+        assert_eq!(c.utf16_len(), 0);
+    }
 }
 
 #[cfg(test)]

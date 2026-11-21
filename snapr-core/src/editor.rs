@@ -241,6 +241,18 @@ impl EditorController {
         }
     }
 
+    /// Removes the last char of the pending text. No-op while an IME composition is shown
+    /// (the IME owns that key) or when no text is pending; never touches committed shapes.
+    pub fn backspace(&mut self) {
+        if !self.composition.is_empty() {
+            return;
+        }
+        if let Some(t) = &mut self.text {
+            t.text.pop();
+            self.refresh_text_preview();
+        }
+    }
+
     pub fn commit_text(&mut self) {
         self.preview = None;
         self.composition.clear();
@@ -645,5 +657,70 @@ mod tests {
         assert!(c.preview_shape().is_none());
         c.pointer_down(p(10.0, 10.0), NO);
         assert_eq!(preview_text(&c).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn backspace_removes_last_char_of_pending_text() {
+        let mut c = ctl();
+        c.set_tool(Tool::Text);
+        c.pointer_down(p(10.0, 10.0), NO);
+        c.text_input("ab");
+        c.backspace();
+        assert_eq!(preview_text(&c).as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn backspace_removes_multibyte_char_whole() {
+        let mut c = ctl();
+        c.set_tool(Tool::Text);
+        c.pointer_down(p(10.0, 10.0), NO);
+        c.text_input("tiế");
+        c.backspace();
+        assert_eq!(preview_text(&c).as_deref(), Some("ti"));
+    }
+
+    #[test]
+    fn backspace_on_empty_pending_is_noop_without_history() {
+        let mut c = ctl();
+        c.set_tool(Tool::Text);
+        c.pointer_down(p(10.0, 10.0), NO);
+        c.backspace();
+        assert_eq!(preview_text(&c).as_deref(), Some(""));
+        assert!(!c.undo());
+    }
+
+    #[test]
+    fn backspace_without_pending_text_never_deletes_shapes() {
+        let mut c = ctl();
+        c.set_tool(Tool::Text);
+        c.pointer_down(p(10.0, 10.0), NO);
+        c.text_input("keep");
+        c.commit_text();
+        c.backspace();
+        assert_eq!(c.document().shapes.len(), 1);
+        assert!(c.preview_shape().is_none());
+    }
+
+    #[test]
+    fn backspace_with_composition_leaves_pending_text() {
+        let mut c = ctl();
+        c.set_tool(Tool::Text);
+        c.pointer_down(p(10.0, 10.0), NO);
+        c.text_input("ab");
+        c.set_composition("x");
+        c.backspace();
+        assert_eq!(preview_text(&c).as_deref(), Some("abx"));
+    }
+
+    #[test]
+    fn backspace_to_empty_then_commit_adds_no_shape() {
+        let mut c = ctl();
+        c.set_tool(Tool::Text);
+        c.pointer_down(p(10.0, 10.0), NO);
+        c.text_input("a");
+        c.backspace();
+        c.commit_text();
+        assert!(c.document().shapes.is_empty());
+        assert!(!c.undo());
     }
 }
