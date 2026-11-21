@@ -55,3 +55,21 @@ pub fn draw_text(pixmap: &mut Pixmap, x: f32, y: f32, text: &str, size_px: f32, 
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn font_has_real_vietnamese_glyphs_not_notdef() {
+        let f = font().expect("font parses");
+        assert_eq!(f.lookup_glyph_index('\u{E000}'), 0, "private-use char must be missing");
+        let notdef = f.rasterize('\u{E000}', 24.0);
+        for c in "ếệơưđ".chars().chain("Tiếng Việt ơ ư đ".chars().filter(|c| !c.is_whitespace())) {
+            assert_ne!(f.lookup_glyph_index(c), 0, "{c:?} missing from font");
+            let g = f.rasterize(c, 24.0);
+            assert!(g.1.iter().any(|&v| v > 0), "{c:?} rasterised blank");
+            assert!(g.0.width != notdef.0.width || g.1 != notdef.1, "{c:?} drew the notdef box");
+        }
+    }
+}
