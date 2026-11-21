@@ -66,16 +66,21 @@ impl Image {
     pub fn crop(&self, r: Rect) -> Image {
         let bounds = Rect { x: 0.0, y: 0.0, w: self.width as f32, h: self.height as f32 };
         let c = r.clamp_to(bounds);
-        let x0 = c.x.round() as u32;
-        let y0 = c.y.round() as u32;
-        let x1 = ((c.x + c.w).round() as u32).min(self.width);
-        let y1 = ((c.y + c.h).round() as u32).min(self.height);
-        let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
-        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-        for row in y0..y0 + h {
-            let start = ((row * self.width + x0) * 4) as usize;
-            rgba.extend_from_slice(&self.rgba[start..start + (w * 4) as usize]);
+        if c.w <= 0.0 || c.h <= 0.0 {
+            return Image { width: 0, height: 0, rgba: Vec::new() };
         }
+        let (iw, ih) = (self.width as usize, self.height as usize);
+        let x0 = (c.x.round() as usize).min(iw);
+        let y0 = (c.y.round() as usize).min(ih);
+        let x1 = ((c.x + c.w).round() as usize).min(iw);
+        let y1 = ((c.y + c.h).round() as usize).min(ih);
+        let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+        let mut rgba = Vec::with_capacity(w * h * 4);
+        for row in y0..y0 + h {
+            let start = (row * iw + x0) * 4;
+            rgba.extend_from_slice(&self.rgba[start..start + w * 4]);
+        }
+        let (w, h) = (w as u32, h as u32);
         Image { width: w, height: h, rgba }
     }
 }
@@ -123,5 +128,20 @@ mod tests {
         let c = img.crop(Rect { x: 3.0, y: 0.0, w: 10.0, h: 10.0 });
         assert_eq!((c.width, c.height), (1, 2));
         assert_eq!(c.rgba, vec![3, 0, 0, 255, 7, 0, 0, 255]);
+    }
+
+    #[test]
+    fn image_crop_disjoint_rect_is_empty_not_panic() {
+        let img = Image { width: 4, height: 2, rgba: vec![9; 32] };
+        for r in [
+            Rect { x: 10.0, y: 0.0, w: 5.0, h: 2.0 },  // right of image
+            Rect { x: 0.0, y: 10.0, w: 4.0, h: 5.0 },  // below image
+            Rect { x: -9.0, y: 0.0, w: 5.0, h: 2.0 },  // left of image
+            Rect { x: 10.0, y: 10.0, w: 5.0, h: 5.0 }, // diagonal
+        ] {
+            let c = img.crop(r);
+            assert!(c.width == 0 || c.height == 0);
+            assert!(c.rgba.is_empty());
+        }
     }
 }
