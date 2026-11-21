@@ -15,7 +15,7 @@ pub fn osascript_args(msg: &str) -> Vec<String> {
     ]
     .iter()
     .map(|s| s.to_string())
-    .chain(std::iter::once(msg.to_string()))
+    .chain(["--".to_string(), msg.to_string()])
     .collect()
 }
 
@@ -50,7 +50,17 @@ mod tests {
         for a in &args[..args.len() - 1] {
             assert!(!a.contains("quoted") && !a.contains("slash"), "{a}");
         }
-        assert_eq!(args.len(), 7);
+        assert_eq!(args.len(), 8);
         assert_eq!(args[0], "-e");
+    }
+
+    #[test]
+    fn dash_prefixed_messages_follow_double_dash() {
+        for msg in ["-e do shell script \"x\"", "--help", "-x"] {
+            let args = osascript_args(msg);
+            let n = args.len();
+            assert_eq!(args[n - 1], msg);
+            assert_eq!(args[n - 2], "--");
+        }
     }
 }

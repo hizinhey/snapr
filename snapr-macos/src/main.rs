@@ -73,7 +73,7 @@ fn run_capture_client() -> ! {
 
 fn run_app() -> ! {
     let listener = match ipc::claim(&ipc::socket_path()) {
-        Ok(ipc::Claim::Listener(l)) => l,
+        Ok(ipc::Claim::Listener(i)) => i,
         Ok(ipc::Claim::AlreadyRunning) => {
             eprintln!("snapr is already running");
             exit(0);
@@ -102,6 +102,7 @@ fn run_app() -> ! {
 
     ipc::listen(
         listener,
+        ipc::READ_DEADLINE,
         Box::new(|| {
             dispatch2::DispatchQueue::main().exec_async(trigger_capture);
         }),
