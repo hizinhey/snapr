@@ -1,5 +1,11 @@
 pub mod config;
+pub mod editor;
+pub mod history;
+pub mod shapes;
 pub mod types;
 
 pub use config::{Config, Hotkey};
+pub use editor::{EditorController, Modifiers, Tool};
+pub use history::{Command, Document, History};
+pub use shapes::{Shape, ShapeKind};
 pub use types::{Image, Point, Rect, Rgba};
