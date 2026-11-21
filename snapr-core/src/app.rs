@@ -61,7 +61,7 @@ impl<P: Platform> App<P> {
             Ok(()) => {}
             Err(PlatformError::HotkeyTaken) => self.platform.notify(
                 "The capture hotkey is already taken by another app. \
-                 Change `hotkey` in config.toml and restart snapr.",
+                 Change `hotkey` in config.toml and choose Reload Config from the menu.",
             ),
             Err(e) => self.platform.notify(&format!("Could not register the capture hotkey: {e}")),
         }
@@ -578,6 +578,8 @@ mod tests {
         assert_eq!(n.len(), 1);
         assert!(n[0].contains("taken"));
         assert!(n[0].contains("config.toml"));
+        assert!(n[0].contains("Reload Config"), "{}", n[0]);
+        assert!(!n[0].contains("restart"), "{}", n[0]);
         drop(n);
         // App still runs.
         a.on_hotkey();

@@ -13,6 +13,8 @@ pub struct Hotkey {
 
 impl Hotkey {
     /// Parses e.g. `cmd+shift+s`: case-insensitive, modifiers then exactly one single-char key.
+    /// At least one of `cmd`/`ctrl`/`alt` is required (a bare or Shift-only global hotkey
+    /// would take that key away from every app).
     pub fn parse(s: &str) -> Option<Hotkey> {
         let lower = s.trim().to_lowercase();
         let parts: Vec<&str> = lower.split('+').map(str::trim).collect();
@@ -32,9 +34,13 @@ impl Hotkey {
                 _ => return None,
             }
         }
-        Some(h)
+        (h.cmd || h.ctrl || h.alt).then_some(h)
     }
 }
+
+/// Accepted range of `default_stroke` (points). The text size is derived from it, so an
+/// unbounded value could make the glyph rasterizer allocate a giant bitmap.
+pub const STROKE_RANGE: std::ops::RangeInclusive<f32> = 1.0..=64.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
@@ -120,7 +126,15 @@ impl Config {
         }
         if let Some(v) = raw.default_stroke {
             if v.is_finite() && v > 0.0 {
-                cfg.default_stroke = v;
+                let clamped = v.clamp(*STROKE_RANGE.start(), *STROKE_RANGE.end());
+                if clamped != v {
+                    warnings.push(format!(
+                        "default_stroke {v} is outside {}..={}; using {clamped}",
+                        STROKE_RANGE.start(),
+                        STROKE_RANGE.end()
+                    ));
+                }
+                cfg.default_stroke = clamped;
             } else {
                 warnings.push(format!("invalid default_stroke {v}; using default"));
             }
@@ -154,6 +168,84 @@ mod tests {
         assert_eq!(Hotkey::parse("foo"), None);
         assert_eq!(Hotkey::parse("cmd+ab"), None);
         assert_eq!(Hotkey::parse("cmd+s+t"), None);
+    }
+
+    #[test]
+    fn hotkey_parse_requires_cmd_ctrl_or_alt() {
+        assert_eq!(Hotkey::parse("s"), None);
+        assert_eq!(Hotkey::parse("shift+a"), None);
+        assert_eq!(
+            Hotkey::parse("cmd+s"),
+            Some(Hotkey { cmd: true, shift: false, ctrl: false, alt: false, key: 's' })
+        );
+        assert_eq!(
+            Hotkey::parse("ctrl+alt+x"),
+            Some(Hotkey { cmd: false, shift: false, ctrl: true, alt: true, key: 'x' })
+        );
+        assert!(Hotkey::parse("alt+1").is_some());
+        assert!(Hotkey::parse("shift+ctrl+q").is_some());
+    }
+
+    #[test]
+    fn config_modifierless_hotkey_warns_and_uses_default() {
+        let p = write_tmp("hk-bare", "hotkey = \"shift+a\"\n");
+        let (c, w) = Config::load(&p);
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(c.hotkey, Config::default().hotkey);
+        assert_eq!(w.len(), 1);
+        assert!(w[0].contains("invalid hotkey"), "{w:?}");
+    }
+
+    fn stroke_of(tag: &str, value: &str) -> (f32, Vec<String>) {
+        let p = write_tmp(&format!("stroke-{tag}"), &format!("default_stroke = {value}\n"));
+        let (c, w) = Config::load(&p);
+        let _ = std::fs::remove_file(&p);
+        (c.default_stroke, w)
+    }
+
+    #[test]
+    fn default_stroke_above_range_is_clamped_with_warning() {
+        let (v, w) = stroke_of("huge", "1e30");
+        assert_eq!(v, 64.0);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("default_stroke"), "{w:?}");
+    }
+
+    #[test]
+    fn editor_controller_uses_the_clamped_stroke() {
+        let (v, _) = stroke_of("ctl", "1e30");
+        let cfg = Config { default_stroke: v, ..Config::default() };
+        let base = crate::types::Image { width: 4, height: 4, rgba: vec![0; 64] };
+        let c = crate::editor::EditorController::new(crate::history::Document::new(base, 1.0), &cfg);
+        assert_eq!(c.stroke(), 64.0);
+    }
+
+    #[test]
+    fn default_stroke_below_range_is_clamped_with_warning() {
+        let (v, w) = stroke_of("tiny", "0.5");
+        assert_eq!(v, 1.0);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert!(w[0].contains("default_stroke"), "{w:?}");
+    }
+
+    #[test]
+    fn default_stroke_in_range_is_kept_silently() {
+        let (v, w) = stroke_of("ok", "3");
+        assert_eq!(v, 3.0);
+        assert!(w.is_empty(), "{w:?}");
+        let (v, w) = stroke_of("max", "64.0");
+        assert_eq!(v, 64.0);
+        assert!(w.is_empty(), "{w:?}");
+    }
+
+    #[test]
+    fn default_stroke_nan_or_negative_uses_default_with_warning() {
+        for (tag, value) in [("nan", "nan"), ("neg", "-1.0"), ("zero", "0.0"), ("inf", "inf")] {
+            let (v, w) = stroke_of(tag, value);
+            assert_eq!(v, 3.0, "{value}");
+            assert_eq!(w.len(), 1, "{value}: {w:?}");
+            assert!(w[0].contains("invalid default_stroke"), "{value}: {w:?}");
+        }
     }
 
     #[test]

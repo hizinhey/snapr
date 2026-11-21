@@ -34,6 +34,23 @@ pub enum EditorAction {
 }
 
 /// All methods take `&self`; implementations use interior mutability.
+///
+/// # Re-entrancy contract
+///
+/// `App` calls these methods while it is itself mutably borrowed (from inside
+/// `on_hotkey`, `on_selection`, `on_action`, `start` and `reload_config`). In particular
+/// `begin_selection`, `open_editor`, `close_all_windows`, `notify`, `set_clipboard_png` and
+/// `save_dialog` (and also `register_hotkey`, `capture_screen` and
+/// `open_permission_settings`) run under that borrow.
+///
+/// Implementations must therefore NEVER call back into `App` synchronously from any of
+/// these methods. Results that feed the state machine (a selection region, an editor
+/// action) are delivered later, from a fresh main-loop turn, once the borrow has ended.
+/// `save_dialog` may run a modal loop; events arriving during it must be dropped or
+/// retried, not delivered into the borrowed `App`.
+///
+/// `close_all_windows` must be idempotent: calling it with nothing open (or twice in a
+/// row) is a harmless no-op.
 pub trait Platform {
     fn register_hotkey(&self, h: Hotkey) -> Result<(), PlatformError>;
     /// Returns the captured display and its scale (image pixel width / display width in points).
