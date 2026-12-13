@@ -13,6 +13,20 @@ target/release/snapr
 
 Requires macOS 14 or later (uses ScreenCaptureKit).
 
+### Package as an app
+
+```
+scripts/package-macos.sh
+```
+
+This builds the release binary and creates, in `dist/` (git-ignored): `snapr.app` (bundle id `com.snapr.app`, menu bar only, macOS 14+), `snapr-<version>-<arch>.zip` and `snapr-<version>-<arch>.dmg`. Drag `snapr.app` to `/Applications` to install. Running it as an app (instead of from a terminal) makes Screen Recording permission belong to snapr itself rather than to your terminal.
+
+- **Signing.** By default the app is signed ad-hoc (`-`), which is enough to run on the Mac that built it. On another Mac, Gatekeeper rejects an ad-hoc app downloaded from the internet: right-click the app and choose Open, or run `xattr -dr com.apple.quarantine /Applications/snapr.app`. With an ad-hoc signature, macOS may ask for Screen Recording permission again after you rebuild.
+- **Distribution to others.** Needs an Apple Developer ID: `SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" scripts/package-macos.sh` (hardened runtime is enabled for non-ad-hoc identities), then notarize and staple: `xcrun notarytool submit dist/snapr-<version>-<arch>.zip --keychain-profile <profile> --wait` and `xcrun stapler staple dist/snapr.app`.
+- **Intel + Apple Silicon.** `rustup target add x86_64-apple-darwin`, then `UNIVERSAL=1 scripts/package-macos.sh` (the script never installs targets itself).
+- **CLI.** The executable inside the bundle is `snapr.app/Contents/MacOS/snapr`; to use `snapr capture` from a terminal, link it: `ln -s /Applications/snapr.app/Contents/MacOS/snapr /usr/local/bin/snapr`.
+- **Launch at login** registers the path of the running executable, so it points inside `snapr.app` once you run the installed app; set it up (or reload the config) from `/Applications`, not from `dist/`.
+
 ### Screen Recording permission
 
 On the first capture macOS asks for Screen Recording access, and snapr opens System Settings > Privacy & Security > Screen Recording. Enable snapr (or the terminal you started it from), then restart snapr; the first capture after granting may need a restart.
